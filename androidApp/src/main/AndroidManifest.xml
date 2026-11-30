@@ -38,6 +38,11 @@
                  android:foregroundServiceType="dataSync"
         />
 
+        <service android:name=".SenderService"
+                 android:exported="false"
+                 android:foregroundServiceType="dataSync"
+        />
+
     </application>
 
 </manifest>
