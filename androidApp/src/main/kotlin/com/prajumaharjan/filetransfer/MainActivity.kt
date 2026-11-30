@@ -24,13 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
-import kotlinx.coroutines.Job
 import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.cancellation.CancellationException
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,11 +77,7 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
     var port by remember { mutableIntStateOf(8080) }
     val deviceList = remember { DeviceList(scope) }
     val devices = deviceList.devices
-    val logs = remember { mutableStateListOf<String>() }
     var discoveryStatus by remember { mutableStateOf("Starting discovery") }
-    var transfer by remember { mutableStateOf<SendProgress?>(null) }
-    var sending by remember { mutableStateOf(false) }
-    var job by remember { mutableStateOf<Job?>(null) }
 
     DisposableEffect(Unit) {
         val discovery = NsDiscovery(context)
@@ -99,34 +90,24 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
     }
 
     var showHotspot by remember { mutableStateOf(false) }
-    var connectFailed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { deviceList.runPruner() }
     LaunchedEffect(Unit) { deviceList.runStuckWatcher(profile.id) }
 
     val picker=rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri:Uri?->
-        if(uri != null){
-            job = scope.launch {
-                sending = true
-                transfer = null
-                connectFailed = false
-                try {
-                    val done = withContext(Dispatchers.IO) {
-                        uploadFile(context, uri, ip.trim(), port, profile,coroutineContext) { transfer = it }
-                    }
-                    logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
-                } catch (e: CancellationException) {
-                    logs.add("Cancelled")
-                } catch (e: CancelledbyReceiver) {
-                    logs.add("Cancelled by receiver")
-                } catch (e: Exception) {
-                    logs.add("Failed: ${e.message}")
-                    if (isUnreachable(e)) connectFailed = true
-                }
-                sending = false
-                job = null
-            }
+    ) { uri: Uri? ->
+        if (uri != null && !SenderHub.sending) {
+            SenderHub.sending = true
+            SenderHub.transfer = null
+            SenderHub.unreachable = false
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, SenderService::class.java)
+                    .setData(uri)
+                    .putExtra(SenderService.EXTRA_IP, ip.trim())
+                    .putExtra(SenderService.EXTRA_PORT, port)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
         }
     }
 
@@ -200,7 +181,7 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
         Text(discoveryStatus, style = MaterialTheme.typography.bodySmall)
 
 //        Show hotspot option after 15s of nothing found
-        ConnectionHint(deviceList.stuck || connectFailed) { showHotspot = true }
+        ConnectionHint(deviceList.stuck || SenderHub.unreachable) { showHotspot = true }
         if (showHotspot) HotspotInfoDialog { showHotspot = false }
 
         devices.forEach { d ->
@@ -224,22 +205,25 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
         )
 
         Button(onClick = {picker.launch(arrayOf("*/*"))},
-                enabled=!sending && ip.isNotBlank()
+                enabled=!SenderHub.sending && ip.isNotBlank()
         ){
             Text("Pick file and send")
         }
 
-        val t=transfer
+        val t= SenderHub.transfer
         if(t==null){
             Text("Pick a device above (or enter its IP), then pick a file")
         }else{
-            SendCard(t) {job?.cancel() }
+            SendCard(t) {
+                context.startService(
+                    Intent(context, SenderService::class.java).setAction(SenderService.ACTION_CANCEL))
+            }
         }
-        LazyColumn { items(logs) {Text(it) } }
+        LazyColumn { items(SenderHub.logs) {Text(it) } }
     }
 }
 
-private fun uploadFile(context: Context,
+fun uploadFile(context: Context,
                        uri:Uri,
                        ip: String,
                        port: Int,

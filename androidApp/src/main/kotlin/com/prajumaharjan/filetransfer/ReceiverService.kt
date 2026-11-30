@@ -82,8 +82,20 @@ class ReceiverService : Service() {
                 else nm.cancel(ID_OFFER)
             }
         }
-    }
 
+        scope.launch{
+            val nm=getSystemService(NotificationManager::class.java)
+            var lastPct=-1
+            snapshotFlow { ReceiverHub.transfer }.collect{t->
+                if(t==null) return@collect
+                val ended = t.finished || t.failed || t.cancelled
+                val pct = if (t.total > 0) (t.received * 100 / t.total).toInt() else -1
+                if (!ended && pct == lastPct) return@collect
+                    lastPct = pct
+                    nm.notify(ID_RUN, runNotification(t))
+            }
+        }
+    }
 
     private fun bringUp(profile: Profile) {
         try {
@@ -171,21 +183,36 @@ class ReceiverService : Service() {
         PendingIntent.FLAG_IMMUTABLE
     )
 
-    private fun runNotification(): Notification =
-        NotificationCompat.Builder(this,CH_RUN)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Ready to receive files")
+    private fun runNotification(t: TransferProgress? = null): Notification {
+        val active = t != null && !t.finished && !t.failed && !t.cancelled
+        val title = when {
+            t == null -> "Ready to receive files"
+            t.cancelled -> "Cancelled: ${t.name}"
+            t.failed -> "Failed: ${t.name}"
+            t.finished -> "Received: ${t.name}"
+            else -> "Receiving ${t.name}"
+        }
+
+        return NotificationCompat.Builder(this, CH_RUN)
+            .setSmallIcon(if (active) android.R.drawable.stat_sys_download else android.R.drawable.stat_sys_download_done)
+            .setContentTitle(title)
+            .apply {
+                if (active && t != null) {
+                    setProgress(100, if (t.total > 0) (t.received * 100 / t.total).toInt() else 0, t.total <= 0)
+                }
+            }
             .setContentIntent(openApp())
             .setOngoing(true)
             .addAction(
-                0,"Stop",
+                0, "Stop",
                 PendingIntent.getService(
-                    this,3,
-                    Intent(this,ReceiverService::class.java).setAction(ACTION_STOP),
+                    this, 3,
+                    Intent(this, ReceiverService::class.java).setAction(ACTION_STOP),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             )
             .build()
+    }
 
     private fun offerNotification(o: OfferRequest): Notification{
         fun act(a: String,code: Int) = PendingIntent.getService(
@@ -225,7 +252,7 @@ class ReceiverService : Service() {
         super.onDestroy()
     }
 
-    override fun onTaskRemoved(rootIntent:Intent){
+    override fun onTaskRemoved(rootIntent:Intent?){
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }

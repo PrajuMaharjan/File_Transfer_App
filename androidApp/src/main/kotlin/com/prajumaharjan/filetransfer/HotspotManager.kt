@@ -40,7 +40,13 @@ object HotspotManager {
                 }
                 override fun onStopped() { info = null; reservation = null; starting = false }
                 override fun onFailed(reason: Int) {
-                    error = "Hotspot failed (code $reason). Turn on Location and try again."
+                    error = when (reason) {
+                        1 -> "No Wi-Fi channel available. Turn Wi-Fi off and try again."
+                        3 -> "Another hotspot or tethering is active. Turn it off and try again."
+                        4 -> "This phone blocks app hotspots (policy or carrier)."
+                        else -> "The phone refused to start the hotspot (code $reason). " +
+                        "Turn Wi-Fi off, then try again."
+                    }
                     starting = false
                 }
             }, main)
