@@ -1,12 +1,13 @@
-This is a Kotlin Multiplatform project targeting Android, Desktop (JVM).
+## File Transfer App
 
-### Running the apps
+This is a Kotlin Multiplatform project targeting Android phones and Desktop PCs(JVM).
 
-Use the run configurations provided by the run widget in your IDE's toolbar. You can also use these commands and options:
+# Running the apps
+
+Use the run configurations provided by the run widget in your IDE's toolbar. You can also use these commands in the terminal:
 
 - Android app: 
   - `./gradlew :androidApp:installDebug`
-  - `adb shell monkey -p your.package.name -c android.intent.category.LAUNCHER 1`
+
 - Desktop app:
-  - Hot reload: `./gradlew :desktopApp:hotRun --auto`
-  - Standard run: `./gradlew :desktopApp:run`
+  - `./gradlew :desktopApp:run`
