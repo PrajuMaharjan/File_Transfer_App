@@ -27,6 +27,15 @@ import kotlinx.coroutines.sync.withLock
 fun main() {
 
     val store = DesktopProfileStore()
+    val ps = DesktopPairStore()
+    val s = PairCrypto.newSecret()
+    ps.save(PairedDevice("id-1", "Test", s))
+    val payload = PairCrypto.offerPayload("id-1", "a.txt", 10, 1000)
+    val sig = PairCrypto.sign(s, payload)
+    println("VERIFY ok=" + PairCrypto.verify(s, payload, sig))
+    println("VERIFY tampered=" + PairCrypto.verify(s, PairCrypto.offerPayload("id-1", "b.txt", 10, 1000), sig))
+    println("CODE=" + PairCrypto.pairCode("aa", "bb") + " again=" + PairCrypto.pairCode("aa", "bb"))
+    println("STORE=" + ps.all().map { it.id })
 
     application {
 
