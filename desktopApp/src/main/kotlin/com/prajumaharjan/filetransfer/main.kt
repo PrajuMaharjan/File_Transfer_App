@@ -21,21 +21,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 fun main() {
 
     val store = DesktopProfileStore()
-    val ps = DesktopPairStore()
-    val s = PairCrypto.newSecret()
-    ps.save(PairedDevice("id-1", "Test", s))
-    val payload = PairCrypto.offerPayload("id-1", "a.txt", 10, 1000)
-    val sig = PairCrypto.sign(s, payload)
-    println("VERIFY ok=" + PairCrypto.verify(s, payload, sig))
-    println("VERIFY tampered=" + PairCrypto.verify(s, PairCrypto.offerPayload("id-1", "b.txt", 10, 1000), sig))
-    println("CODE=" + PairCrypto.pairCode("aa", "bb") + " again=" + PairCrypto.pairCode("aa", "bb"))
-    println("STORE=" + ps.all().map { it.id })
 
     application {
 
@@ -48,6 +40,7 @@ fun main() {
         val scope = rememberCoroutineScope()
         val deviceList = remember { DeviceList(scope) }
         val devices = deviceList.devices
+        val pairStore = remember { DesktopPairStore() }
         var showHotspot by remember { mutableStateOf(false) }
         var connectFailed by remember { mutableStateOf(false) }
         var outgoing by remember { mutableStateOf<SendProgress?>(null) }
@@ -66,7 +59,7 @@ fun main() {
                         connectFailed = false
                         try {
                             val done = withContext(Dispatchers.IO) {
-                                sendFile(file, d.host, d.port, p, coroutineContext) { outgoing = it }
+                                sendFile(file, d.host, d.port, p, pairStore, coroutineContext) { outgoing = it }
                             }
                             logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
                         } catch (e: CancellationException) {
@@ -95,6 +88,12 @@ fun main() {
                             port = 8080,
                             sink = DirFileSink(dir),
                             profile = p,
+                            pairStore = pairStore,
+                            onPair = { r ->
+                                logs.add("PAIR request from ${r.name}, code ${r.code}")
+                                delay(3000)
+                                true
+                            },
                             cancelFlag = cancelFlag,
                             onProgress = { transfer = it },
                             onOffer = { offer ->
@@ -199,6 +198,20 @@ fun main() {
                                 Text("${d.displayName} (${d.host}:${d.port})")
                                 Spacer(Modifier.width(8.dp))
                                 Button(enabled = sendJob == null, onClick = {sendTo(d)}) {Text("Send file") }
+
+//                                Temporary test button
+                                Button(onClick = {
+                                    scope.launch{
+                                        try{
+                                            val s = withContext(Dispatchers.IO) { pairStart(d.host, d.port, current) }
+                                            logs.add("PAIR code ${s.code} with ${s.peerName}")
+                                            withContext(Dispatchers.IO) { pairConfirm(s, d.host, d.port, current, pairStore) }
+                                            logs.add("Paired with ${s.peerName}")
+                                        } catch (e: Exception) {
+                                            logs.add("Pair failed ${e.message}")
+                                        }
+                                    }
+                                }) { Text("Pair (test)")}
                             }
                         }
                         Spacer(Modifier.height(12.dp))

@@ -219,7 +219,11 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
                     Intent(context, SenderService::class.java).setAction(SenderService.ACTION_CANCEL))
             }
         }
-        LazyColumn { items(SenderHub.logs) {Text(it) } }
+        LazyColumn {
+            items(ReceiverHub.logs) { Text(it) }
+            items(SenderHub.logs) { Text(it) }
+
+        }
     }
 }
 
@@ -244,6 +248,6 @@ fun uploadFile(context: Context,
 
     return sendStream(
         name, size, { context.contentResolver.openInputStream(uri) },
-        ip, port, profile, ctx, onProgress
+        ip, port, profile, AndroidPairStore(context), ctx, onProgress
     )
 }

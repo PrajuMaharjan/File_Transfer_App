@@ -103,6 +103,13 @@ class ReceiverService : Service() {
                 port = 8080,
                 sink = MediaStoreSink(this),
                 profile = profile,
+                pairStore = AndroidPairStore(this),
+                onPair = { r ->
+                    ReceiverHub.logs.add("PAIR request from ${r.name}, code ${r.code}")
+                    android.util.Log.i("PAIR","request from ${r.name}, code ${r.code}")
+                    kotlinx.coroutines.delay(3000)
+                    true
+                },
                 cancelFlag = ReceiverHub.cancelFlag,
                 onProgress = { ReceiverHub.transfer = it },
                 onOffer = { offer ->
