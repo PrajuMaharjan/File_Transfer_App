@@ -15,8 +15,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -80,6 +78,7 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
     var discoveryStatus by remember { mutableStateOf("Starting discovery") }
     val pairStore = remember { AndroidPairStore(context) }
     val pairFlow = remember { PairFlow(scope, pairStore) }
+    var showPaired by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val discovery = NsDiscovery(context)
@@ -142,6 +141,9 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
 
         Text("Send to a device",style= MaterialTheme.typography.headlineSmall)
         TextButton(onClick = onEditProfile) { Text("Edit profile (${profile.name})") }
+        TextButton(onClick = { showPaired = true }) { Text("Paired devices") }
+        if (showPaired) PairedDevicesDialog(pairStore, { pairFlow.version++ }) { showPaired = false }
+
         Row(verticalAlignment = Alignment.CenterVertically){
             Text("Receive files", Modifier.weight(1f))
             Switch(
@@ -190,7 +192,7 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
         if (showHotspot) HotspotInfoDialog { showHotspot = false }
 
         devices.forEach { d ->
-            val paired = pairFlow.version.let { pairStore.get(d.id) != null }
+            val paired = (pairFlow.version + ReceiverHub.pairVersion).let { pairStore.get(d.id) != null }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(
                     onClick = { ip = d.host; port = d.port },

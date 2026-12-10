@@ -11,6 +11,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -120,5 +128,43 @@ fun PairPromptDialog(req: PairRequest, onAnswer: (Boolean) -> Unit) {
         dismissButton = {
             TextButton(onClick = { onAnswer(false) }) { Text("Reject") }
         }
+    )
+}
+
+// Lists every paired device with an "Always Accept" switch and forget pairing option
+@Composable
+fun PairedDevicesDialog(store: PairStore,onChanged:()->Unit,onClose:()->Unit){
+    var list by remember { mutableStateOf(store.all()) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Paired devices") },
+        text = {
+            if (list.isEmpty()) {
+                Text("No paired devices yet.")
+            } else {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    list.forEach {p->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(p.name)
+                                Text("Always accept", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(
+                                checked = p.alwaysAccept,
+                                onCheckedChange = {
+                                    store.save(p.copy(alwaysAccept = it))
+                                    list = store.all(); onChanged()
+                                }
+                            )
+                            TextButton(onClick = {
+                                store.remove(p.id)
+                                list = store.all(); onChanged()
+                            }) { Text("Forget") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } }
     )
 }

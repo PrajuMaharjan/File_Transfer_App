@@ -133,6 +133,7 @@ class ReceiverService : Service() {
                     ReceiverHub.pairPrompt = r to d
                     try { d.await() } finally { ReceiverHub.pairPrompt = null }
                 },
+                onPaired = { ReceiverHub.pairVersion++ },
                 cancelFlag = ReceiverHub.cancelFlag,
                 onProgress = { ReceiverHub.transfer = it },
                 onOffer = { offer ->

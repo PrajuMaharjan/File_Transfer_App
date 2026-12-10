@@ -81,6 +81,7 @@ import java.util.concurrent.ConcurrentHashMap
      profile: Profile,
      pairStore: PairStore,
      onPair: suspend(PairRequest) -> Boolean,
+     onPaired: () -> Unit = {},
      cancelFlag : AtomicBoolean,
      onProgress : (TransferProgress) -> Unit,
      onOffer : suspend (OfferRequest) -> Boolean,
@@ -115,7 +116,7 @@ import java.util.concurrent.ConcurrentHashMap
              post("/offer") {
                  val raw = call.receive<OfferRequest>()
                  val safeName = File(raw.name).name
-                 val paired = pairStore.get(raw.senderId)
+                 val paired = pairStore.get(raw.senderId)?.takeIf { raw.sig.isNotBlank() }
 
                  if(paired != null){
                      val fresh = abs(System.currentTimeMillis() - raw.ts) < 10 * 60 *1000L
@@ -200,6 +201,7 @@ import java.util.concurrent.ConcurrentHashMap
                  pending.remove(req.id,p)
                  if(ok){
                      pairStore.save(PairedDevice(req.id,p.name,p.secret))
+                     onPaired()
                      call.respond(HttpStatusCode.OK)
                  }else{
                      call.respond(HttpStatusCode.Forbidden)

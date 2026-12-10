@@ -21,7 +21,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -42,6 +41,7 @@ fun main() {
         val devices = deviceList.devices
         val pairStore = remember { DesktopPairStore() }
         val pairFlow = remember { PairFlow(scope, pairStore) }
+        var showPaired by remember { mutableStateOf(false) }
         var pairPrompt by remember { mutableStateOf<Pair<PairRequest, CompletableDeferred<Boolean>>?>(null) }
         var showHotspot by remember { mutableStateOf(false) }
         var connectFailed by remember { mutableStateOf(false) }
@@ -96,6 +96,7 @@ fun main() {
                                 pairPrompt = r to d
                                 try { d.await() } finally { pairPrompt = null }
                             },
+                            onPaired = { pairFlow.version++ },
                             cancelFlag = cancelFlag,
                             onProgress = { transfer = it },
                             onOffer = { offer ->
@@ -180,6 +181,8 @@ fun main() {
                     Column(Modifier.padding(16.dp)) {
                         Text("Receiver running", style = MaterialTheme.typography.headlineSmall)
                         TextButton(onClick = { editing = true }) { Text("Edit profile (${current.name})") }
+                        TextButton(onClick = { showPaired = true }) { Text("Paired devices") }
+                        if (showPaired) PairedDevicesDialog(pairStore, { pairFlow.version++ }) { showPaired = false }
                         Spacer(Modifier.height(12.dp))
 
                         transfer?.let {
