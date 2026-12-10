@@ -35,6 +35,7 @@ class ReceiverService : Service() {
         private const val CH_OFFER = "offers"
         private const val ID_RUN = 1
         private const val ID_OFFER = 2
+        private const val ID_PAIR = 6
     }
 
     private var started = false
@@ -57,24 +58,27 @@ class ReceiverService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startServer(){
+    private fun startServer() {
         createChannels()
-        if(Build.VERSION.SDK_INT >=29){
+        if (Build.VERSION.SDK_INT >= 29) {
             ServiceCompat.startForeground(
-                this,ID_RUN,runNotification(),
+                this, ID_RUN, runNotification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             )
-        }else{
-            startForeground(ID_RUN,runNotification())
+        } else {
+            startForeground(ID_RUN, runNotification())
         }
 
-        if(started) return
+        if (started) return
         val profile = AndroidProfileStore(this).load()
-        if (profile == null) { stopSelf(); return }
+        if (profile == null) {
+            stopSelf(); return
+        }
         started = true
 
         scope.launch(Dispatchers.IO) { bringUp(profile) }
 
+        // Notification for someone wanting to send a file
         scope.launch {
             val nm = getSystemService(NotificationManager::class.java)
             snapshotFlow { ReceiverHub.pending }.collect { p ->
@@ -83,16 +87,36 @@ class ReceiverService : Service() {
             }
         }
 
-        scope.launch{
-            val nm=getSystemService(NotificationManager::class.java)
-            var lastPct=-1
-            snapshotFlow { ReceiverHub.transfer }.collect{t->
-                if(t==null) return@collect
+        // Notification for in-progress transfer
+        scope.launch {
+            val nm = getSystemService(NotificationManager::class.java)
+            var lastPct = -1
+            snapshotFlow { ReceiverHub.transfer }.collect { t ->
+                if (t == null) return@collect
                 val ended = t.finished || t.failed || t.cancelled
                 val pct = if (t.total > 0) (t.received * 100 / t.total).toInt() else -1
                 if (!ended && pct == lastPct) return@collect
-                    lastPct = pct
-                    nm.notify(ID_RUN, runNotification(t))
+                lastPct = pct
+                nm.notify(ID_RUN, runNotification(t))
+            }
+        }
+
+        // Notification for incoming pair request
+        scope.launch {
+            val nm = getSystemService(NotificationManager::class.java)
+            snapshotFlow { ReceiverHub.pairPrompt }.collect { p ->
+                if (p == null) nm.cancel(ID_PAIR)
+                else nm.notify(
+                    ID_PAIR,
+                    NotificationCompat.Builder(this@ReceiverService, CH_OFFER)
+                        .setSmallIcon(android.R.drawable.stat_sys_download)
+                        .setContentTitle("${p.first.name} wants to pair")
+                        .setContentText("Open the app to compare the code")
+                        .setPriority(NotificationCompat.PRIORITY_HIGH)
+                        .setContentIntent(openApp())
+                        .setAutoCancel(true)
+                        .build()
+                )
             }
         }
     }
@@ -105,10 +129,9 @@ class ReceiverService : Service() {
                 profile = profile,
                 pairStore = AndroidPairStore(this),
                 onPair = { r ->
-                    ReceiverHub.logs.add("PAIR request from ${r.name}, code ${r.code}")
-                    android.util.Log.i("PAIR","request from ${r.name}, code ${r.code}")
-                    kotlinx.coroutines.delay(3000)
-                    true
+                    val d = CompletableDeferred<Boolean>()
+                    ReceiverHub.pairPrompt = r to d
+                    try { d.await() } finally { ReceiverHub.pairPrompt = null }
                 },
                 cancelFlag = ReceiverHub.cancelFlag,
                 onProgress = { ReceiverHub.transfer = it },

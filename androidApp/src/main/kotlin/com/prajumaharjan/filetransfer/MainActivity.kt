@@ -78,6 +78,8 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
     val deviceList = remember { DeviceList(scope) }
     val devices = deviceList.devices
     var discoveryStatus by remember { mutableStateOf("Starting discovery") }
+    val pairStore = remember { AndroidPairStore(context) }
+    val pairFlow = remember { PairFlow(scope, pairStore) }
 
     DisposableEffect(Unit) {
         val discovery = NsDiscovery(context)
@@ -128,12 +130,15 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
         ReceiverHub.pending?.let { (offer, decision) ->
             AlertDialog(
                 onDismissRequest = { decision.complete(false) },
-                title = { Text("Incoming file") },
+                title = { Text(if (offer.trusted) "Incoming file ✓ Trusted" else "Incoming file") },
                 text = { Text("${offer.senderName.ifBlank { "Someone" }} wants to send ${offer.name} (${formatBytes(offer.size)}). Accept?") },
                 confirmButton = { Button(onClick = { decision.complete(true) }) { Text("Accept") } },
                 dismissButton = { TextButton(onClick = { decision.complete(false) }) { Text("Reject") } }
             )
         }
+
+        ReceiverHub.pairPrompt?.let { (req, d) -> PairPromptDialog(req) { d.complete(it) } }
+        PairInitiatorDialog(pairFlow, profile)
 
         Text("Send to a device",style= MaterialTheme.typography.headlineSmall)
         TextButton(onClick = onEditProfile) { Text("Edit profile (${profile.name})") }
@@ -180,18 +185,24 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
         if(devices.isEmpty()) Text("Searching...")
         Text(discoveryStatus, style = MaterialTheme.typography.bodySmall)
 
-//        Show hotspot option after 15s of nothing found
+        // Show hotspot option after 15s of nothing found
         ConnectionHint(deviceList.stuck || SenderHub.unreachable) { showHotspot = true }
         if (showHotspot) HotspotInfoDialog { showHotspot = false }
 
         devices.forEach { d ->
-            OutlinedButton(
-                onClick = {ip = d.host; port = d.port },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Avatar(d.displayName,d.avatar,28.dp)
+            val paired = pairFlow.version.let { pairStore.get(d.id) != null }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = { ip = d.host; port = d.port },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Avatar(d.displayName, d.avatar, 28.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("${d.displayName} (${d.host})")
+                }
                 Spacer(Modifier.width(8.dp))
-                Text("${d.displayName} (${d.host})")
+                if (paired) Text("✓ Paired")
+                else TextButton(enabled = !pairFlow.working, onClick = { pairFlow.start(d, profile) }) { Text("Pair") }
             }
         }
 
@@ -218,11 +229,6 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
                 context.startService(
                     Intent(context, SenderService::class.java).setAction(SenderService.ACTION_CANCEL))
             }
-        }
-        LazyColumn {
-            items(ReceiverHub.logs) { Text(it) }
-            items(SenderHub.logs) { Text(it) }
-
         }
     }
 }

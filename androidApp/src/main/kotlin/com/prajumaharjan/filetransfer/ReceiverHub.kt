@@ -13,4 +13,6 @@ object ReceiverHub {
     var transfer by mutableStateOf<TransferProgress?>(null)
     var cancelFlag = AtomicBoolean(false)
     var logs = mutableStateListOf<String>()
+
+    var pairPrompt by mutableStateOf<Pair<PairRequest, CompletableDeferred<Boolean>>?>(null)
 }

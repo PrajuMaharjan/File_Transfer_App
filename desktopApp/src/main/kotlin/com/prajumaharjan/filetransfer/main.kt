@@ -41,6 +41,8 @@ fun main() {
         val deviceList = remember { DeviceList(scope) }
         val devices = deviceList.devices
         val pairStore = remember { DesktopPairStore() }
+        val pairFlow = remember { PairFlow(scope, pairStore) }
+        var pairPrompt by remember { mutableStateOf<Pair<PairRequest, CompletableDeferred<Boolean>>?>(null) }
         var showHotspot by remember { mutableStateOf(false) }
         var connectFailed by remember { mutableStateOf(false) }
         var outgoing by remember { mutableStateOf<SendProgress?>(null) }
@@ -90,9 +92,9 @@ fun main() {
                             profile = p,
                             pairStore = pairStore,
                             onPair = { r ->
-                                logs.add("PAIR request from ${r.name}, code ${r.code}")
-                                delay(3000)
-                                true
+                                val d = CompletableDeferred<Boolean>()
+                                pairPrompt = r to d
+                                try { d.await() } finally { pairPrompt = null }
                             },
                             cancelFlag = cancelFlag,
                             onProgress = { transfer = it },
@@ -167,12 +169,14 @@ fun main() {
                     pending?.let { (offer, decision) ->
                         AlertDialog(
                             onDismissRequest = { decision.complete(false) },
-                            title = { Text("Incoming file") },
+                            title = { Text(if (offer.trusted) "Incoming file ✓ Trusted" else "Incoming file") },
                             text = { Text("${offer.senderName.ifBlank { "Someone" }} wants to send ${offer.name} (${formatBytes(offer.size)}). Accept?") },
                             confirmButton = { Button(onClick = { decision.complete(true) }) { Text("Accept") } },
                             dismissButton = { TextButton(onClick = { decision.complete(false) }) { Text("Reject") } }
                         )
                     }
+                    pairPrompt?.let { (req, d) -> PairPromptDialog(req) { d.complete(it) } }
+                    PairInitiatorDialog(pairFlow, current)
                     Column(Modifier.padding(16.dp)) {
                         Text("Receiver running", style = MaterialTheme.typography.headlineSmall)
                         TextButton(onClick = { editing = true }) { Text("Edit profile (${current.name})") }
@@ -199,19 +203,10 @@ fun main() {
                                 Spacer(Modifier.width(8.dp))
                                 Button(enabled = sendJob == null, onClick = {sendTo(d)}) {Text("Send file") }
 
-//                                Temporary test button
-                                Button(onClick = {
-                                    scope.launch{
-                                        try{
-                                            val s = withContext(Dispatchers.IO) { pairStart(d.host, d.port, current) }
-                                            logs.add("PAIR code ${s.code} with ${s.peerName}")
-                                            withContext(Dispatchers.IO) { pairConfirm(s, d.host, d.port, current, pairStore) }
-                                            logs.add("Paired with ${s.peerName}")
-                                        } catch (e: Exception) {
-                                            logs.add("Pair failed ${e.message}")
-                                        }
-                                    }
-                                }) { Text("Pair (test)")}
+                                val paired = pairFlow.version.let { pairStore.get(d.id) != null }
+                                Spacer(Modifier.width(8.dp))
+                                if (paired) Text("✓ Paired")
+                                else TextButton(enabled = !pairFlow.working, onClick = { pairFlow.start(d, current) }) {Text("Pair") }
                             }
                         }
                         Spacer(Modifier.height(12.dp))
