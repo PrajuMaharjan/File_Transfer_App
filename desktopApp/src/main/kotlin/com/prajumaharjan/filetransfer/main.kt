@@ -39,6 +39,10 @@ fun main() {
         val scope = rememberCoroutineScope()
         val deviceList = remember { DeviceList(scope) }
         val devices = deviceList.devices
+        val pairStore = remember { DesktopPairStore() }
+        val pairFlow = remember { PairFlow(scope, pairStore) }
+        var showPaired by remember { mutableStateOf(false) }
+        var pairPrompt by remember { mutableStateOf<Pair<PairRequest, CompletableDeferred<Boolean>>?>(null) }
         var showHotspot by remember { mutableStateOf(false) }
         var connectFailed by remember { mutableStateOf(false) }
         var outgoing by remember { mutableStateOf<SendProgress?>(null) }
@@ -57,7 +61,7 @@ fun main() {
                         connectFailed = false
                         try {
                             val done = withContext(Dispatchers.IO) {
-                                sendFile(file, d.host, d.port, p, coroutineContext) { outgoing = it }
+                                sendFile(file, d.host, d.port, p, pairStore, coroutineContext) { outgoing = it }
                             }
                             logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
                         } catch (e: CancellationException) {
@@ -86,6 +90,13 @@ fun main() {
                             port = 8080,
                             sink = DirFileSink(dir),
                             profile = p,
+                            pairStore = pairStore,
+                            onPair = { r ->
+                                val d = CompletableDeferred<Boolean>()
+                                pairPrompt = r to d
+                                try { d.await() } finally { pairPrompt = null }
+                            },
+                            onPaired = { pairFlow.version++ },
                             cancelFlag = cancelFlag,
                             onProgress = { transfer = it },
                             onOffer = { offer ->
@@ -159,15 +170,19 @@ fun main() {
                     pending?.let { (offer, decision) ->
                         AlertDialog(
                             onDismissRequest = { decision.complete(false) },
-                            title = { Text("Incoming file") },
+                            title = { Text(if (offer.trusted) "Incoming file ✓ Trusted" else "Incoming file") },
                             text = { Text("${offer.senderName.ifBlank { "Someone" }} wants to send ${offer.name} (${formatBytes(offer.size)}). Accept?") },
                             confirmButton = { Button(onClick = { decision.complete(true) }) { Text("Accept") } },
                             dismissButton = { TextButton(onClick = { decision.complete(false) }) { Text("Reject") } }
                         )
                     }
+                    pairPrompt?.let { (req, d) -> PairPromptDialog(req) { d.complete(it) } }
+                    PairInitiatorDialog(pairFlow, current)
                     Column(Modifier.padding(16.dp)) {
                         Text("Receiver running", style = MaterialTheme.typography.headlineSmall)
                         TextButton(onClick = { editing = true }) { Text("Edit profile (${current.name})") }
+                        TextButton(onClick = { showPaired = true }) { Text("Paired devices") }
+                        if (showPaired) PairedDevicesDialog(pairStore, { pairFlow.version++ }) { showPaired = false }
                         Spacer(Modifier.height(12.dp))
 
                         transfer?.let {
@@ -190,6 +205,11 @@ fun main() {
                                 Text("${d.displayName} (${d.host}:${d.port})")
                                 Spacer(Modifier.width(8.dp))
                                 Button(enabled = sendJob == null, onClick = {sendTo(d)}) {Text("Send file") }
+
+                                val paired = pairFlow.version.let { pairStore.get(d.id) != null }
+                                Spacer(Modifier.width(8.dp))
+                                if (paired) Text("✓ Paired")
+                                else TextButton(enabled = !pairFlow.working, onClick = { pairFlow.start(d, current) }) {Text("Pair") }
                             }
                         }
                         Spacer(Modifier.height(12.dp))

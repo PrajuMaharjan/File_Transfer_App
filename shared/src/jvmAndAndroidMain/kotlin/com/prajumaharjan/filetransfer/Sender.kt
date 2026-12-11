@@ -25,7 +25,7 @@ data class SendProgress(
 
 private val json = Json { ignoreUnknownKeys = true }
 
-private fun requestOffer(host: String, port: Int, name: String, size: Long, profile: Profile): String {
+private fun requestOffer(host: String, port: Int, name: String, size: Long, profile: Profile, secret: String?): String {
     val c = URL("http://$host:$port/offer").openConnection() as HttpURLConnection
     try {
         c.requestMethod = "POST"
@@ -33,9 +33,13 @@ private fun requestOffer(host: String, port: Int, name: String, size: Long, prof
         c.connectTimeout = 5000
         c.readTimeout = 70_000
         c.setRequestProperty("Content-Type", "application/json")
+
+        val ts = System.currentTimeMillis()
+        val sig = if (secret != null)
+            PairCrypto.sign(secret, PairCrypto.offerPayload(profile.id,name,size,ts)) else ""
         val body = json.encodeToString(
             OfferRequest.serializer(),
-            OfferRequest(name, size, profile.id, profile.name, profile.avatar.name)
+            OfferRequest(name, size, profile.id, profile.name, profile.avatar.name,ts,sig)
         )
         c.outputStream.use { it.write(body.toByteArray()) }
         return when (c.responseCode) {
@@ -44,6 +48,7 @@ private fun requestOffer(host: String, port: Int, name: String, size: Long, prof
                 c.inputStream.bufferedReader().readText()
             ).token
             403 -> error("Rejected by receiver")
+            401 -> error("Pairing is no longer valid. Forget the device on both sides and pair again")
             else -> error("Server returned ${c.responseCode}")
         }
     } finally {
@@ -88,11 +93,12 @@ fun sendFile(
     host: String,
     port: Int,
     profile: Profile,
+    pairs: PairStore?,
     ctx: CoroutineContext,
     onProgress: (SendProgress) -> Unit
 ): SendProgress = sendStream(
-    file.name, file.length(),{file.inputStream() },
-    host,port,profile,ctx,onProgress
+    file.name, file.length(),{ file.inputStream() },
+    host,port,profile,pairs,ctx,onProgress
 )
 
 fun sendStream(
@@ -102,13 +108,16 @@ fun sendStream(
     host: String,
     port: Int,
     profile: Profile,
+    pairs: PairStore?,
     ctx: CoroutineContext,
     onProgress: (SendProgress) -> Unit
 ): SendProgress {
     onProgress(SendProgress(name,0,size, waiting = true))
 
+    val secret = pairs?.let { st -> fetchHello(host, port)?.let { st.get(it.id)?.secret } }
+
     val token = try {
-        requestOffer(host, port, name, size, profile)
+        requestOffer(host, port, name, size, profile, secret)
     } catch (e: Exception) {
         onProgress(SendProgress(name, 0, size, failed = true))
         throw e
@@ -121,7 +130,7 @@ fun sendStream(
     val lastMove= AtomicLong(System.nanoTime())
     val stalled = AtomicBoolean(false)
     val finished = AtomicBoolean(false)
-    val watchDog: Thread? = null
+    var watchDog: Thread? = null
     val conn = URL("http://$host:$port/upload/$encoded").openConnection() as HttpURLConnection
     try {
         conn.requestMethod = "PUT"
@@ -132,10 +141,7 @@ fun sendStream(
         else conn.setChunkedStreamingMode(64 * 1024)
         conn.readTimeout=30_000
 
-        val lastMove= AtomicLong(System.nanoTime())
-        val stalled = AtomicBoolean(false)
-        val finished = AtomicBoolean(false)
-        val watchDog = Thread {
+        watchDog = Thread {
             while(!finished.get()) {
                 try { Thread.sleep(1000) } catch (e: InterruptedException) { return@Thread }
                 if(System.nanoTime() - lastMove.get() > 15_000_000_000L) {

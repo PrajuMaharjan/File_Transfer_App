@@ -10,6 +10,7 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.utils.io.*
+import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -33,7 +38,10 @@ import java.util.concurrent.ConcurrentHashMap
      val size: Long,
      val senderId: String = "",
      val senderName: String = "",
-     val senderAvatar: String = "GREY"
+     val senderAvatar: String = "GREY",
+     val ts: Long = 0,
+     val sig: String = "",
+     val trusted: Boolean=false
  )
 
  @Serializable
@@ -61,10 +69,19 @@ import java.util.concurrent.ConcurrentHashMap
      override fun discard(name: String) { File(dir,name).delete() }
  }
 
+ private class PendingPair(
+     val name: String,
+     val secret: String,
+     val decision: CompletableDeferred<Boolean>
+ )
+
  fun startReceiver(
      port : Int = 8080,
      sink : FileSink,
      profile: Profile,
+     pairStore: PairStore,
+     onPair: suspend(PairRequest) -> Boolean,
+     onPaired: () -> Unit = {},
      cancelFlag : AtomicBoolean,
      onProgress : (TransferProgress) -> Unit,
      onOffer : suspend (OfferRequest) -> Boolean,
@@ -74,6 +91,9 @@ import java.util.concurrent.ConcurrentHashMap
      val tokens = ConcurrentHashMap<String, String>()
      val cancelledNames = ConcurrentHashMap.newKeySet<String>()
      val senderCancelled = ConcurrentHashMap.newKeySet<String>()
+     val seenSigs = ConcurrentHashMap.newKeySet<String>()
+     val pending = ConcurrentHashMap<String, PendingPair>()
+     val pairScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
      return embeddedServer(CIO, port = port, host = "0.0.0.0") {
          install(ContentNegotiation) { json() }
@@ -94,13 +114,40 @@ import java.util.concurrent.ConcurrentHashMap
              }
 
              post("/offer") {
-                 val offer = call.receive<OfferRequest>()
-                 val safeName = File(offer.name).name
+                 val raw = call.receive<OfferRequest>()
+                 val safeName = File(raw.name).name
+                 val paired = pairStore.get(raw.senderId)?.takeIf { raw.sig.isNotBlank() }
+
+                 if(paired != null){
+                     val fresh = abs(System.currentTimeMillis() - raw.ts) < 10 * 60 *1000L
+                     val valid = raw.sig.isNotBlank() && fresh &&
+                             PairCrypto.verify(
+                                 paired.secret,
+                                 PairCrypto.offerPayload(raw.senderId,raw.name,raw.size,raw.ts),
+                                 raw.sig
+                             )
+                     if (!valid || !seenSigs.add(raw.sig)){
+                         onLog("Rejected offer with bad signature from ${paired.name}")
+                         call.respond(HttpStatusCode.Unauthorized)
+                         return@post
+                     }
+                     if(seenSigs.size > 1000) seenSigs.clear()
+                     onLog("Trusted offer from ${paired.name}")
+                 }
+
+                 val offer = raw.copy(
+                     name = safeName,
+                     senderName = paired?.name ?: raw.senderName,
+                     trusted = paired != null,
+                     sig = ""
+                 )
+
 
                  // Counts as rejected if not accepted within 60 seconds
-                 val accepted = withTimeoutOrNull(60.seconds) {
-                     onOffer(offer.copy(name = safeName))
-                 } ?: false
+                 val accepted = if (paired?.alwaysAccept == true) true
+                                else (withTimeoutOrNull(60.seconds) {
+                     onOffer(offer)
+                 } ?: false)
 
                  if (accepted) {
                      val token = UUID.randomUUID().toString()
@@ -109,6 +156,54 @@ import java.util.concurrent.ConcurrentHashMap
                      call.respond(OfferResponse(token))
                  } else {
                      onLog("Rejected $safeName")
+                     call.respond(HttpStatusCode.Forbidden)
+                 }
+             }
+
+             post("/pair/start") {
+                 val req = call.receive<PairStartRequest>()
+
+                 if(req.id.isBlank() || req.id == profile.id){
+                     call.respond(HttpStatusCode.BadRequest); return@post
+                 }
+
+                 if(pending.size >= 5 && !pending.containsKey(req.id)){
+                     call.respond(HttpStatusCode.TooManyRequests); return@post
+                 }
+
+                 val kp = PairCrypto.newKeyPair()
+                 val secret = try {
+                     PairCrypto.deriveSecret(kp,req.pub,req.id,profile.id)
+                 }catch (e: Exception){
+                     call.respond(HttpStatusCode.BadRequest); return@post
+                 }
+
+                 val name = req.name.trim().take(Profile.MAX_NAME)
+                 val code = PairCrypto.codeFromSecret(secret)
+                 val p = PendingPair(name,secret, CompletableDeferred())
+                 pending.put(req.id,p)?.decision?.complete(false)
+                 pairScope.launch {
+                     val ok = withTimeoutOrNull(60.seconds) { onPair(PairRequest(req.id,name,code)) } ?: false
+                     p.decision.complete(ok)
+                     delay(70_000)
+                     pending.remove(req.id,p)
+                 }
+                 call.respond(PairStartResponse(profile.id,profile.name, PairCrypto.publicHex(kp)))
+             }
+
+             post("/pair/confirm") {
+                 val req = call.receive<PairConfirmRequest>()
+                 val p = pending[req.id]
+                 if(p == null){
+                     call.respond(HttpStatusCode.NotFound); return@post
+                 }
+                 val ok = withTimeoutOrNull(65.seconds) { p.decision.await() } ?: false
+                 pending.remove(req.id,p)
+                 if(ok){
+                     pairStore.save(PairedDevice(req.id,p.name,p.secret))
+                     onPaired()
+                     call.respond(HttpStatusCode.OK)
+                 }else{
                      call.respond(HttpStatusCode.Forbidden)
                  }
              }
