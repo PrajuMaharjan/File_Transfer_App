@@ -29,6 +29,7 @@ object SenderHub {
     var transfer by mutableStateOf<SendProgress?>(null)
     var unreachable by mutableStateOf(false)
     var logs = mutableStateListOf<String>()
+    var queue by mutableStateOf<String?>(null)
 }
 
 class SenderService : Service() {
@@ -44,11 +45,15 @@ class SenderService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? =  null
+    private var idx = 1
+    private var count = 1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val uri: Uri? = intent?.data
+        val uris: List<Uri> = buildList {
+            intent?.clipData?.let { c -> for (i in 0 until c.itemCount) c.getItemAt(i).uri?.let { add(it) } }
+        }
         val ip = intent?.getStringExtra(EXTRA_IP) ?: ""
         val port = intent?.getIntExtra(EXTRA_PORT, 8080) ?: 8080
         val profile = AndroidProfileStore(this).load()
@@ -61,7 +66,7 @@ class SenderService : Service() {
             startForeground(ID_SEND, first)
         }
 
-        if (uri == null || profile == null || job?.isActive == true) {
+        if (uris.isEmpty() || profile == null || job?.isActive == true) {
             if (job?.isActive != true) { SenderHub.sending = false; stopSelf() }
             return START_NOT_STICKY
         }
@@ -71,31 +76,47 @@ class SenderService : Service() {
             return START_NOT_STICKY
         }
         val nm = getSystemService(NotificationManager::class.java)
+
+        // Send files one by one inside one foreground service
         job = scope.launch {
-            var lastPct = -2
+            var ok = 0
             var last: SendProgress? = null
             try {
-                val done = uploadFile(this@SenderService, uri, ip, port, profile, coroutineContext) { p ->
-                    last = p
-                    SenderHub.transfer = p
-                    val pct = if (p.total > 0) (p.sent * 100 / p.total).toInt() else -1
-                    if (pct != lastPct || p.waiting) {
-                        lastPct = pct
-                        nm.notify(ID_SEND, notification(p))
+                for ((i,uri) in uris.withIndex()) {
+                    idx = i+1
+                    count = uris.size
+                    SenderHub.queue = if (count > 1) "File $idx of $count" else null
+                    var lastPct = -2
+                    try {
+                        val done = uploadFile(this@SenderService, uri, ip, port, profile, coroutineContext) { p ->
+                            last = p
+                            SenderHub.transfer = p
+                            val pct = if (p.total > 0) (p.sent * 100 / p.total).toInt() else -1
+                            if (pct != lastPct || p.waiting) {
+                                lastPct = pct
+                                nm.notify(ID_SEND, notification(p))
+                            }
+                        }
+                        ok++
+                        SenderHub.logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
+                    } catch (e: CancellationException) {
+                        SenderHub.logs.add("Cancelled")
+                        throw e
+                    } catch (e: CancelledbyReceiver) {
+                        SenderHub.logs.add("Cancelled by receiver")
+                    } catch (e: Exception) {
+                        SenderHub.logs.add("Failed: ${e.message}")
+                        if (isUnreachable(e)) SenderHub.unreachable = true; break
                     }
                 }
-                SenderHub.logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
             } catch (e: CancellationException) {
-                SenderHub.logs.add("Cancelled")
-            } catch (e: CancelledbyReceiver) {
-                SenderHub.logs.add("Cancelled by receiver")
-            } catch (e: Exception) {
-                SenderHub.logs.add("Failed: ${e.message}")
-                if (isUnreachable(e)) SenderHub.unreachable = true
+
             }
+            SenderHub.queue = null
             SenderHub.sending = false
             stopForeground(Service.STOP_FOREGROUND_DETACH)
-            nm.notify(ID_SEND, notification(last, ended = true))
+            val summary = if (count > 1) "Send $ok of $count files" else null
+            nm.notify(ID_SEND, notification(last, ended = true, summary = summary))
             stopSelf()
         }
         return START_NOT_STICKY
@@ -108,7 +129,7 @@ class SenderService : Service() {
         )
     }
 
-    private fun notification(p: SendProgress?, ended: Boolean = false): Notification {
+    private fun notification(p: SendProgress?, ended: Boolean = false, summary: String? = null): Notification {
         val done = p != null && (p.finished || p.failed || p.cancelled)
         val active = p != null && !done
         val title = when {
@@ -119,9 +140,11 @@ class SenderService : Service() {
             p.finished -> "Sent: ${p.name}"
             else -> "Sending ${p.name}"
         }
+        val prefix = if (count > 1 && !ended) "$idx/$count " else ""
+
         val b = NotificationCompat.Builder(this, CH_SEND)
             .setSmallIcon(if (active || p == null) android.R.drawable.stat_sys_upload else android.R.drawable.stat_sys_upload_done)
-            .setContentTitle(title)
+            .setContentTitle(summary ?: (prefix + title))
             .setContentIntent(
                 PendingIntent.getActivity(
                     this, 0,

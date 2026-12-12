@@ -45,32 +45,44 @@ fun main() {
         var connectFailed by remember { mutableStateOf(false) }
         var outgoing by remember { mutableStateOf<SendProgress?>(null) }
         var sendJob by remember { mutableStateOf<Job?>(null) }
+        var queueText by remember { mutableStateOf<String?>(null) }
+
+        // Lets the user pick and send several files
         val sendTo: (Device) -> Unit = { d ->
             val p = profile
             if (p != null && sendJob == null) {
-                val dialog = FileDialog(null as Frame?, "Choose a file to send", FileDialog.LOAD)
+                val dialog = FileDialog(null as Frame?, "Choose files to send", FileDialog.LOAD)
+                dialog.isMultipleMode = true
                 dialog.isVisible = true
-                val dir = dialog.directory
-                val fn = dialog.file
-                if (dir != null && fn != null) {
-                    val file = File(dir, fn)
+                val files = dialog.files.toList()
+                if (files.isNotEmpty()) {
                     sendJob = scope.launch {
-                        outgoing = null
                         connectFailed = false
+
                         try {
-                            val done = withContext(Dispatchers.IO) {
-                                sendFile(file, d.host, d.port, p, pairStore, coroutineContext) { outgoing = it }
+                            for ((i, file) in files.withIndex()) {
+                                queueText = if (files.size > 1) "File ${i + 1} of ${files.size}" else null
+                                outgoing = null
+
+                                try {
+                                    val done = withContext(Dispatchers.IO) {
+                                        sendFile(file, d.host, d.port, p, pairStore, coroutineContext) { outgoing = it }
+                                    }
+                                    logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
+                                } catch (e: CancellationException) {
+                                    logs.add("Cancelled")
+                                    break
+                                } catch (e: CancelledbyReceiver) {
+                                    logs.add("Cancelled by receiver")
+                                } catch (e: Exception) {
+                                    logs.add("Failed: ${e.message}")
+                                    if (isUnreachable(e)) { connectFailed = true; break }
+                                }
                             }
-                            logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
-                        } catch (e: CancellationException) {
-                            logs.add("Cancelled")
-                        } catch (e: CancelledbyReceiver) {
-                                logs.add("Cancelled by receiver")
-                        } catch (e: Exception) {
-                            logs.add("Failed: ${e.message}")
-                            if(isUnreachable(e)) connectFailed=true
+                        } finally {
+                            queueText = null
+                            sendJob = null
                         }
-                        sendJob = null
                     }
                 }
             }
@@ -189,6 +201,7 @@ fun main() {
                         }
                         if (board.hasEnded()) TextButton(onClick = { board.clearEnded() }) { Text("Clear finished") }
                         outgoing?.let {
+                            queueText?.let { q -> Text(q) }
                             SendCard(it) { sendJob?.cancel() }
                             Spacer(Modifier.height(12.dp))
                         }
@@ -203,7 +216,7 @@ fun main() {
                                 Spacer(Modifier.width(8.dp))
                                 Text("${d.displayName} (${d.host}:${d.port})")
                                 Spacer(Modifier.width(8.dp))
-                                Button(enabled = sendJob == null, onClick = {sendTo(d)}) {Text("Send file") }
+                                Button(enabled = sendJob == null, onClick = {sendTo(d)}) {Text("Send files") }
 
                                 val paired = pairFlow.version.let { pairStore.get(d.id) != null }
                                 Spacer(Modifier.width(8.dp))
