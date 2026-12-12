@@ -21,11 +21,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -52,7 +53,8 @@ import java.util.concurrent.ConcurrentHashMap
                                 val total : Long,
                                 val finished : Boolean = false,
                                 val failed : Boolean = false,
-                                val cancelled : Boolean = false
+                                val cancelled : Boolean = false,
+                                val id : String = ""
  )
 
  class TransferCancelled : Exception("Cancelled")
@@ -82,7 +84,7 @@ import java.util.concurrent.ConcurrentHashMap
      pairStore: PairStore,
      onPair: suspend(PairRequest) -> Boolean,
      onPaired: () -> Unit = {},
-     cancelFlag : AtomicBoolean,
+     cancelIds : MutableSet<String>,
      onProgress : (TransferProgress) -> Unit,
      onOffer : suspend (OfferRequest) -> Boolean,
      onLog : (String) -> Unit
@@ -92,6 +94,8 @@ import java.util.concurrent.ConcurrentHashMap
      val cancelledNames = ConcurrentHashMap.newKeySet<String>()
      val senderCancelled = ConcurrentHashMap.newKeySet<String>()
      val seenSigs = ConcurrentHashMap.newKeySet<String>()
+     val active = ConcurrentHashMap.newKeySet<String>()
+     val offerLock = Mutex()
      val pending = ConcurrentHashMap<String, PendingPair>()
      val pairScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -145,9 +149,7 @@ import java.util.concurrent.ConcurrentHashMap
 
                  // Counts as rejected if not accepted within 60 seconds
                  val accepted = if (paired?.alwaysAccept == true) true
-                                else (withTimeoutOrNull(60.seconds) {
-                     onOffer(offer)
-                 } ?: false)
+                                else (withTimeoutOrNull(60.seconds) { offerLock.withLock { onOffer(offer) } } ?: false)
 
                  if (accepted) {
                      val token = UUID.randomUUID().toString()
@@ -215,7 +217,11 @@ import java.util.concurrent.ConcurrentHashMap
                      call.respond(HttpStatusCode.Unauthorized)
                      return@put
                  }
-                 cancelFlag.set(false)
+                 if (!active.add(safeName)) {
+                     call.respond(HttpStatusCode.Conflict)
+                     return@put
+                 }
+                 val tid: String = token
                  cancelledNames.remove(safeName)
                  val total = call.request.contentLength() ?: -1L
                  val channel = call.receiveChannel()
@@ -224,12 +230,14 @@ import java.util.concurrent.ConcurrentHashMap
                  var lastEmit = 0L
                  var stalledMs = 0
 
+                 fun progress(finished: Boolean = false, failed: Boolean = false, cancelled: Boolean = false)
+                 = TransferProgress(safeName, received, total, finished, failed, cancelled, tid)
                  try {
                      withContext(Dispatchers.IO) {
                          sink.open(safeName).use { out ->
                              val buf = ByteArray(64 * 1024)
                              while (true) {
-                                 if (cancelFlag.get()) throw TransferCancelled()
+                                 if (cancelIds.contains(tid)) throw TransferCancelled()
                                  val n = withTimeoutOrNull(1000.milliseconds){
                                      channel.readAvailable(buf, 0, buf.size)
                                  }
@@ -239,29 +247,27 @@ import java.util.concurrent.ConcurrentHashMap
                                      continue
                                  }
                                  stalledMs = 0
-
                                  if (n < 0) break
                                  out.write(buf, 0, n)
                                  received += n
-
                                  val now = System.nanoTime()
                                  if (now - lastEmit > 100_000_000L) {
                                      lastEmit = now
-                                     onProgress(TransferProgress(safeName, received, total))
+                                     onProgress(progress())
                                  }
                              }
                              if (total >= 0 && received < total) throw IOException("Connection lost")
                          }
                      }
                      sink.commit(safeName)
-                     onProgress(TransferProgress(safeName, received, total, finished = true))
+                     onProgress(progress(finished = true))
                      onLog("Received $safeName ($received bytes)")
                      call.respond(HttpStatusCode.OK)
                  } catch (e: TransferCancelled) {
                      sink.discard(safeName)
                      cancelledNames.add(safeName)
                      senderCancelled.remove(safeName)
-                     onProgress(TransferProgress(safeName, received, total, cancelled = true))
+                     onProgress(progress(cancelled = true))
                      onLog("Cancelled $safeName")
                      call.respond(HttpStatusCode(499,"Cancelled"))
                  } catch (e: Exception) {
@@ -269,13 +275,16 @@ import java.util.concurrent.ConcurrentHashMap
                      val bySender = senderCancelled.remove(safeName)
                      sink.discard(safeName)
                      if(bySender){
-                         onProgress(TransferProgress(safeName, received, total, cancelled = true))
+                         onProgress(progress(cancelled = true))
                          onLog("Cancelled by sender: $safeName")
                      }else{
-                         onProgress(TransferProgress(safeName, received, total, failed = true))
+                         onProgress(progress(failed = true))
                          onLog("Failed $safeName: ${e.message}")
                      }
                      runCatching { call.respond(HttpStatusCode.InternalServerError) }
+                 } finally {
+                     active.remove(safeName)
+                     cancelIds.remove(tid)
                  }
              }
          }

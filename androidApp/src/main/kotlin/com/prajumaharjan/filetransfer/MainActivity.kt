@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -94,21 +95,22 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
     LaunchedEffect(Unit) { deviceList.runPruner() }
     LaunchedEffect(Unit) { deviceList.runStuckWatcher(profile.id) }
 
+    // Multi select picker, sends files as ClipData which grants the service permission to read them after the app is backgrounded
     val picker=rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null && !SenderHub.sending) {
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty() && !SenderHub.sending) {
             SenderHub.sending = true
             SenderHub.transfer = null
             SenderHub.unreachable = false
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, SenderService::class.java)
-                    .setData(uri)
-                    .putExtra(SenderService.EXTRA_IP, ip.trim())
-                    .putExtra(SenderService.EXTRA_PORT, port)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            )
+            val clip = ClipData.newRawUri("files",uris[0])
+            uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+            val i = Intent(context, SenderService::class.java)
+                .putExtra(SenderService.EXTRA_IP, ip.trim())
+                .putExtra(SenderService.EXTRA_PORT, port)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            i.clipData = clip
+            ContextCompat.startForegroundService(context,i)
         }
     }
 
@@ -179,8 +181,12 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
             HotspotPanel()
         }
 
-        ReceiverHub.transfer?.let {
-            ReceiveCard(it) { ReceiverHub.cancelFlag.set(true) }
+        ReceiverHub.board.sorted().forEach { t ->
+            ReceiveCard(t) { ReceiverHub.board.cancelIds.add(t.id) }
+        }
+
+        if(ReceiverHub.board.hasEnded()) {
+            TextButton(onClick = { ReceiverHub.board.clearEnded() }) { Text("Clear finished") }
         }
 
         Text("Nearby devices",style= MaterialTheme.typography.titleSmall)
@@ -220,10 +226,11 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
         Button(onClick = {picker.launch(arrayOf("*/*"))},
                 enabled=!SenderHub.sending && ip.isNotBlank()
         ){
-            Text("Pick file and send")
+            Text("Pick files and send")
         }
 
         val t= SenderHub.transfer
+        SenderHub.queue?.let { Text(it) }
         if(t==null){
             Text("Pick a device above (or enter its IP), then pick a file")
         }else{
