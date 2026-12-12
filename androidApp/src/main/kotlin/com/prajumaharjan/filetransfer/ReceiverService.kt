@@ -91,11 +91,20 @@ class ReceiverService : Service() {
         scope.launch {
             val nm = getSystemService(NotificationManager::class.java)
             var lastPct = -1
-            snapshotFlow { ReceiverHub.transfer }.collect { t ->
-                if (t == null) return@collect
-                val ended = t.finished || t.failed || t.cancelled
-                val pct = if (t.total > 0) (t.received * 100 / t.total).toInt() else -1
-                if (!ended && pct == lastPct) return@collect
+            snapshotFlow { ReceiverHub.board.items.values.toList() }.collect { all ->
+                if (all.isEmpty()) return@collect
+                val active = all.filter { !(it.finished || it.failed || it.cancelled) }
+                 val t = when {
+                     active.size > 1 -> TransferProgress(
+                         "${active.size} files",
+                         active.sumOf { it.received },
+                         active.sumOf { maxOf(it.total,0L) }
+                     )
+                     active.size == 1 -> active[0]
+                     else -> ReceiverHub.board.last ?: return@collect
+                 }
+                 val pct = if(t.total > 0) (t.received * 100 / t.total).toInt() else -1
+                if (active.isNotEmpty() && pct == lastPct) return@collect
                 lastPct = pct
                 nm.notify(ID_RUN, runNotification(t))
             }
@@ -134,8 +143,8 @@ class ReceiverService : Service() {
                     try { d.await() } finally { ReceiverHub.pairPrompt = null }
                 },
                 onPaired = { ReceiverHub.pairVersion++ },
-                cancelFlag = ReceiverHub.cancelFlag,
-                onProgress = { ReceiverHub.transfer = it },
+                cancelIds = ReceiverHub.board.cancelIds,
+                onProgress = { ReceiverHub.board.report(it) },
                 onOffer = { offer ->
                     val decision = CompletableDeferred<Boolean>()
                     ReceiverHub.pending = offer to decision

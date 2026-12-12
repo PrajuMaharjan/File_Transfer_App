@@ -179,8 +179,12 @@ fun SenderScreen(profile: Profile, onEditProfile:()->Unit) {
             HotspotPanel()
         }
 
-        ReceiverHub.transfer?.let {
-            ReceiveCard(it) { ReceiverHub.cancelFlag.set(true) }
+        ReceiverHub.board.sorted().forEach { t ->
+            ReceiveCard(t) { ReceiverHub.board.cancelIds.add(t.id) }
+        }
+
+        if(ReceiverHub.board.hasEnded()) {
+            TextButton(onClick = { ReceiverHub.board.clearEnded() }) { Text("Clear finished") }
         }
 
         Text("Nearby devices",style= MaterialTheme.typography.titleSmall)

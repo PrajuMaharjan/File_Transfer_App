@@ -10,7 +10,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
 import kotlinx.coroutines.CompletableDeferred
 import androidx.compose.ui.Alignment
-import java.util.concurrent.atomic.AtomicBoolean
 import java.io.File
 import java.awt.FileDialog
 import java.awt.Frame
@@ -33,8 +32,7 @@ fun main() {
         var profile by remember { mutableStateOf(store.load()) }
         var editing by remember { mutableStateOf(false) }
         val logs = remember { mutableStateListOf<String>() }
-        var transfer by remember { mutableStateOf<TransferProgress?>(null) }
-        val cancelFlag = remember { AtomicBoolean(false) }
+        val board = remember { TransferBoard() }
         var pending by remember { mutableStateOf<Pair<OfferRequest, CompletableDeferred<Boolean>>?>(null) }
         val scope = rememberCoroutineScope()
         val deviceList = remember { DeviceList(scope) }
@@ -97,8 +95,8 @@ fun main() {
                                 try { d.await() } finally { pairPrompt = null }
                             },
                             onPaired = { pairFlow.version++ },
-                            cancelFlag = cancelFlag,
-                            onProgress = { transfer = it },
+                            cancelIds = board.cancelIds,
+                            onProgress = { board.report(it) },
                             onOffer = { offer ->
                                 val decision = CompletableDeferred<Boolean>()
                                 pending = offer to decision
@@ -185,10 +183,11 @@ fun main() {
                         if (showPaired) PairedDevicesDialog(pairStore, { pairFlow.version++ }) { showPaired = false }
                         Spacer(Modifier.height(12.dp))
 
-                        transfer?.let {
-                            ReceiveCard(it) { cancelFlag.set(true) }
-                            Spacer(Modifier.height(12.dp))
+                        board.sorted().forEach { t ->
+                            ReceiveCard(t) { board.cancelIds.add(t.id) }
+                            Spacer(Modifier.height(8.dp))
                         }
+                        if (board.hasEnded()) TextButton(onClick = { board.clearEnded() }) { Text("Clear finished") }
                         outgoing?.let {
                             SendCard(it) { sendJob?.cancel() }
                             Spacer(Modifier.height(12.dp))
