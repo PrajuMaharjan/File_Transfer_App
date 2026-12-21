@@ -60,13 +60,28 @@ fun main() {
                         connectFailed = false
 
                         try {
+                            // One token per file/batch
+                            val tokens: List<String>? = if (files.size > 1){
+                                try {
+                                    withContext(Dispatchers.IO){
+                                        requestBatchOffer(d.host,d.port,files.map { it.name to it.length() },p,pairStore)
+                                    }
+                                }catch(e: CancellationException){
+                                    throw e
+                                }catch(e: Exception){
+                                    logs.add("Failed: ${e.message}")
+                                    if (isUnreachable(e)) connectFailed = true
+                                    return@launch
+                                }
+                            }else null
+
                             for ((i, file) in files.withIndex()) {
                                 queueText = if (files.size > 1) "File ${i + 1} of ${files.size}" else null
                                 outgoing = null
 
                                 try {
                                     val done = withContext(Dispatchers.IO) {
-                                        sendFile(file, d.host, d.port, p, pairStore, coroutineContext) { outgoing = it }
+                                        sendFile(file, d.host, d.port, p, pairStore, tokens?.get(i), coroutineContext) { outgoing = it }
                                     }
                                     logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
                                 } catch (e: CancellationException) {

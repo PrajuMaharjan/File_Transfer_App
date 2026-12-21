@@ -56,6 +56,38 @@ private fun requestOffer(host: String, port: Int, name: String, size: Long, prof
     }
 }
 
+// Ask permission once for batch send
+fun requestBatchOffer(host: String, port: Int, files: List<Pair<String,Long>>,
+                      profile: Profile, pairs: PairStore?
+): List<String>? {
+    val secret = pairs?.let {st -> fetchHello(host,port)?.let{st.get(it.id)?.secret } }
+    val c = URL("http://$host:$port/offer/batch").openConnection() as HttpURLConnection
+    try {
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.connectTimeout = 5000
+        c.readTimeout = 70_000
+        c.setRequestProperty("Content-Type","application/json")
+        val ts = System.currentTimeMillis()
+        val sig = if (secret != null) PairCrypto.sign(secret, PairCrypto.offerPayload(profile.id,files.joinToString("|") { it.first }, files.sumOf { it.second }, ts)) else ""
+        val body = json.encodeToString(BatchOfferRequest.serializer(),
+            BatchOfferRequest(files.map { BatchFile(it.first,it.second) },
+                                                 profile.id, profile.name, profile.avatar.name, ts, sig
+            )
+        )
+        c.outputStream.use{ it.write(body.toByteArray()) }
+        return when (c.responseCode) {
+            200 -> json.decodeFromString(BatchOfferResponse.serializer(), c.inputStream.bufferedReader().readText()).tokens
+            404 -> null
+            403 -> error("Rejected by receiver")
+            401 -> error("Pairing is no longer valid. Forget the device on both sides and pair again")
+            else -> error("Server returned ${c.responseCode}")
+        }
+    }finally {
+        c.disconnect()
+    }
+}
+
 class CancelledbyReceiver : Exception("Cancelled by receiver")
 
 private fun receiverCancelled(host: String,port: Int, encodedName: String): Boolean{
@@ -94,11 +126,12 @@ fun sendFile(
     port: Int,
     profile: Profile,
     pairs: PairStore?,
+    preToken: String?,
     ctx: CoroutineContext,
     onProgress: (SendProgress) -> Unit
 ): SendProgress = sendStream(
     file.name, file.length(),{ file.inputStream() },
-    host,port,profile,pairs,ctx,onProgress
+    host,port,profile,pairs, preToken,ctx,onProgress
 )
 
 fun sendStream(
@@ -109,18 +142,21 @@ fun sendStream(
     port: Int,
     profile: Profile,
     pairs: PairStore?,
+    preToken: String?,
     ctx: CoroutineContext,
     onProgress: (SendProgress) -> Unit
 ): SendProgress {
     onProgress(SendProgress(name,0,size, waiting = true))
 
-    val secret = pairs?.let { st -> fetchHello(host, port)?.let { st.get(it.id)?.secret } }
-
-    val token = try {
-        requestOffer(host, port, name, size, profile, secret)
-    } catch (e: Exception) {
-        onProgress(SendProgress(name, 0, size, failed = true))
-        throw e
+    // Use token from batch offer or the one outgoing file
+    val token = preToken ?: run {
+        val secret = pairs?.let { st -> fetchHello(host, port)?.let { st.get(it.id)?.secret } }
+        try {
+            requestOffer(host, port, name, size, profile, secret)
+        } catch (e: Exception) {
+            onProgress(SendProgress(name, 0, size, failed = true))
+            throw e
+        }
     }
 
     var sent = 0L

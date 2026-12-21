@@ -51,6 +51,10 @@ class SenderService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if(intent?.action == ACTION_CANCEL){
+            job?.cancel()
+            return START_NOT_STICKY
+        }
         val uris: List<Uri> = buildList {
             intent?.clipData?.let { c -> for (i in 0 until c.itemCount) c.getItemAt(i).uri?.let { add(it) } }
         }
@@ -71,51 +75,64 @@ class SenderService : Service() {
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_CANCEL) {
-            job?.cancel()
-            return START_NOT_STICKY
-        }
         val nm = getSystemService(NotificationManager::class.java)
 
         // Send files one by one inside one foreground service
         job = scope.launch {
             var ok = 0
             var last: SendProgress? = null
+            var failMsg: String? = null
+            count = uris.size
             try {
-                for ((i,uri) in uris.withIndex()) {
-                    idx = i+1
-                    count = uris.size
-                    SenderHub.queue = if (count > 1) "File $idx of $count" else null
-                    var lastPct = -2
-                    try {
-                        val done = uploadFile(this@SenderService, uri, ip, port, profile, coroutineContext) { p ->
-                            last = p
-                            SenderHub.transfer = p
-                            val pct = if (p.total > 0) (p.sent * 100 / p.total).toInt() else -1
-                            if (pct != lastPct || p.waiting) {
-                                lastPct = pct
-                                nm.notify(ID_SEND, notification(p))
+                val batch = if (uris.size>1) runCatching {
+                    requestBatchOffer(
+                        ip,port,uris.map {queryMeta(this@SenderService,it) },
+                        profile, AndroidPairStore(this@SenderService)
+                    )
+                } else null
+                val batchError = batch?.exceptionOrNull()
+                if (batchError != null){
+                    failMsg = "Failed: ${batchError.message}"
+                    SenderHub.logs.add(failMsg)
+                    if(batchError is Exception && isUnreachable(batchError)) SenderHub.unreachable = true
+                } else{
+                    val tokens = batch?.getOrNull()
+                    for ((i,uri) in uris.withIndex()) {
+                        idx = i+1
+                        count = uris.size
+                        SenderHub.queue = if (count > 1) "File $idx of $count" else null
+                        var lastPct = -2
+                        try {
+                            val done = uploadFile(this@SenderService, uri, ip, port, profile, tokens?.get(i), coroutineContext) { p ->
+                                last = p
+                                SenderHub.transfer = p
+                                val pct = if (p.total > 0) (p.sent * 100 / p.total).toInt() else -1
+                                if (pct != lastPct || p.waiting) {
+                                    lastPct = pct
+                                    nm.notify(ID_SEND, notification(p))
+                                }
                             }
+                            ok++
+                            SenderHub.logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
+                        } catch (e: CancellationException) {
+                            SenderHub.logs.add("Cancelled")
+                            throw e
+                        } catch (e: CancelledbyReceiver) {
+                            SenderHub.logs.add("Cancelled by receiver")
+                        } catch (e: Exception) {
+                            SenderHub.logs.add("Failed: ${e.message}")
+                            if (isUnreachable(e)) { SenderHub.unreachable = true; break }
                         }
-                        ok++
-                        SenderHub.logs.add("Sent ${done.name} (${formatBytes(done.sent)})")
-                    } catch (e: CancellationException) {
-                        SenderHub.logs.add("Cancelled")
-                        throw e
-                    } catch (e: CancelledbyReceiver) {
-                        SenderHub.logs.add("Cancelled by receiver")
-                    } catch (e: Exception) {
-                        SenderHub.logs.add("Failed: ${e.message}")
-                        if (isUnreachable(e)) SenderHub.unreachable = true; break
                     }
                 }
             } catch (e: CancellationException) {
 
             }
+
             SenderHub.queue = null
             SenderHub.sending = false
             stopForeground(Service.STOP_FOREGROUND_DETACH)
-            val summary = if (count > 1) "Send $ok of $count files" else null
+            val summary = failMsg ?: if (count > 1) "Send $ok of $count files" else null
             nm.notify(ID_SEND, notification(last, ended = true, summary = summary))
             stopSelf()
         }

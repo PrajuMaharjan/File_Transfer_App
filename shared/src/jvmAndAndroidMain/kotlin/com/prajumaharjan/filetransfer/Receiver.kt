@@ -48,6 +48,21 @@ import java.util.concurrent.ConcurrentHashMap
  @Serializable
  data class OfferResponse(val token: String)
 
+ @Serializable
+ data class BatchFile(val name: String, val size: Long)
+
+ @Serializable
+ data class BatchOfferRequest(
+     val files: List<BatchFile>,
+     val senderId: String = "",
+     val senderName: String = "",
+     val senderAvatar: String = "GREY",
+     val ts: Long = 0,
+     val sig: String = ""
+ )
+
+ @Serializable
+ data class BatchOfferResponse(val tokens: List<String>)
  data class TransferProgress(   val name : String,
                                 val received : Long,
                                 val total : Long,
@@ -76,6 +91,18 @@ import java.util.concurrent.ConcurrentHashMap
      val secret: String,
      val decision: CompletableDeferred<Boolean>
  )
+
+// Checks the HMAC signature of an offer from a paired sender.
+// Returns (paired device or null, ok).
+private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
+                         senderId: String, ts: Long, sig: String, payload: String
+) : Pair<PairedDevice?,Boolean>{
+    val paired = pairStore.get(senderId)?.takeIf { sig.isNotBlank() } ?: return null to true
+    val fresh = abs(System.currentTimeMillis() - ts) < 10 * 60 *1000L
+    if(!fresh || !PairCrypto.verify(paired.secret,payload,sig) || !seenSigs.add(sig)) return paired to false
+    if(seenSigs.size>1000) seenSigs.clear()
+    return paired to true
+}
 
  fun startReceiver(
      port : Int = 8080,
@@ -161,6 +188,40 @@ import java.util.concurrent.ConcurrentHashMap
                      call.respond(HttpStatusCode.Forbidden)
                  }
              }
+
+            // One accept decision for all incoming files
+            post("/offer/batch"){
+                val raw = call.receive<BatchOfferRequest>();
+                if(raw.files.isEmpty() || raw.files.size > 200){
+                    call.respond(HttpStatusCode.BadRequest); return@post
+                }
+                val rawTotal = raw.files.sumOf {it.size}
+                val (paired,ok) = verifySender( pairStore, seenSigs,raw.senderId,raw.ts,raw.sig,
+                    PairCrypto.offerPayload(raw.senderId,raw.files.joinToString ("|") {it.name},rawTotal,raw.ts))
+                if(!ok){
+                    onLog("Rejected batch with bad signature from ${paired?.name}")
+                    call.respond(HttpStatusCode.Unauthorized); return@post
+                }
+                val names = raw.files.map { File(it.name).name.ifBlank { "unnamed" } }
+                val offer = OfferRequest(
+                    name = "${names.size} files",
+                    size = raw.files.sumOf{maxOf(it.size,0L)},
+                    senderId = raw.senderId,
+                    senderName = paired?.name ?: raw.senderName,
+                    senderAvatar = raw.senderAvatar,
+                    trusted = paired != null
+                )
+                val accepted = if (paired?.alwaysAccept == true) true
+                               else (withTimeoutOrNull(60.seconds) {offerLock.withLock {onOffer(offer) } } ?: false)
+                if(accepted){
+                    val issued = names.map{n -> UUID.randomUUID().toString().also{tokens[it] = n } }
+                    onLog("Accepted ${names.size} files")
+                    call.respond(BatchOfferResponse(issued))
+                }else{
+                    onLog("Rejected ${names.size} files")
+                    call.respond(HttpStatusCode.Forbidden)
+                }
+            }
 
              post("/pair/start") {
                  val req = call.receive<PairStartRequest>()
