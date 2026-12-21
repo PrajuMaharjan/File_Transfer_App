@@ -21,11 +21,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -47,12 +48,28 @@ import java.util.concurrent.ConcurrentHashMap
  @Serializable
  data class OfferResponse(val token: String)
 
+ @Serializable
+ data class BatchFile(val name: String, val size: Long)
+
+ @Serializable
+ data class BatchOfferRequest(
+     val files: List<BatchFile>,
+     val senderId: String = "",
+     val senderName: String = "",
+     val senderAvatar: String = "GREY",
+     val ts: Long = 0,
+     val sig: String = ""
+ )
+
+ @Serializable
+ data class BatchOfferResponse(val tokens: List<String>)
  data class TransferProgress(   val name : String,
                                 val received : Long,
                                 val total : Long,
                                 val finished : Boolean = false,
                                 val failed : Boolean = false,
-                                val cancelled : Boolean = false
+                                val cancelled : Boolean = false,
+                                val id : String = ""
  )
 
  class TransferCancelled : Exception("Cancelled")
@@ -75,6 +92,18 @@ import java.util.concurrent.ConcurrentHashMap
      val decision: CompletableDeferred<Boolean>
  )
 
+// Checks the HMAC signature of an offer from a paired sender.
+// Returns (paired device or null, ok).
+private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
+                         senderId: String, ts: Long, sig: String, payload: String
+) : Pair<PairedDevice?,Boolean>{
+    val paired = pairStore.get(senderId)?.takeIf { sig.isNotBlank() } ?: return null to true
+    val fresh = abs(System.currentTimeMillis() - ts) < 10 * 60 *1000L
+    if(!fresh || !PairCrypto.verify(paired.secret,payload,sig) || !seenSigs.add(sig)) return paired to false
+    if(seenSigs.size>1000) seenSigs.clear()
+    return paired to true
+}
+
  fun startReceiver(
      port : Int = 8080,
      sink : FileSink,
@@ -82,7 +111,7 @@ import java.util.concurrent.ConcurrentHashMap
      pairStore: PairStore,
      onPair: suspend(PairRequest) -> Boolean,
      onPaired: () -> Unit = {},
-     cancelFlag : AtomicBoolean,
+     cancelIds : MutableSet<String>,
      onProgress : (TransferProgress) -> Unit,
      onOffer : suspend (OfferRequest) -> Boolean,
      onLog : (String) -> Unit
@@ -92,6 +121,8 @@ import java.util.concurrent.ConcurrentHashMap
      val cancelledNames = ConcurrentHashMap.newKeySet<String>()
      val senderCancelled = ConcurrentHashMap.newKeySet<String>()
      val seenSigs = ConcurrentHashMap.newKeySet<String>()
+     val active = ConcurrentHashMap.newKeySet<String>()
+     val offerLock = Mutex()
      val pending = ConcurrentHashMap<String, PendingPair>()
      val pairScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -145,9 +176,7 @@ import java.util.concurrent.ConcurrentHashMap
 
                  // Counts as rejected if not accepted within 60 seconds
                  val accepted = if (paired?.alwaysAccept == true) true
-                                else (withTimeoutOrNull(60.seconds) {
-                     onOffer(offer)
-                 } ?: false)
+                                else (withTimeoutOrNull(60.seconds) { offerLock.withLock { onOffer(offer) } } ?: false)
 
                  if (accepted) {
                      val token = UUID.randomUUID().toString()
@@ -159,6 +188,40 @@ import java.util.concurrent.ConcurrentHashMap
                      call.respond(HttpStatusCode.Forbidden)
                  }
              }
+
+            // One accept decision for all incoming files
+            post("/offer/batch"){
+                val raw = call.receive<BatchOfferRequest>();
+                if(raw.files.isEmpty() || raw.files.size > 200){
+                    call.respond(HttpStatusCode.BadRequest); return@post
+                }
+                val rawTotal = raw.files.sumOf {it.size}
+                val (paired,ok) = verifySender( pairStore, seenSigs,raw.senderId,raw.ts,raw.sig,
+                    PairCrypto.offerPayload(raw.senderId,raw.files.joinToString ("|") {it.name},rawTotal,raw.ts))
+                if(!ok){
+                    onLog("Rejected batch with bad signature from ${paired?.name}")
+                    call.respond(HttpStatusCode.Unauthorized); return@post
+                }
+                val names = raw.files.map { File(it.name).name.ifBlank { "unnamed" } }
+                val offer = OfferRequest(
+                    name = "${names.size} files",
+                    size = raw.files.sumOf{maxOf(it.size,0L)},
+                    senderId = raw.senderId,
+                    senderName = paired?.name ?: raw.senderName,
+                    senderAvatar = raw.senderAvatar,
+                    trusted = paired != null
+                )
+                val accepted = if (paired?.alwaysAccept == true) true
+                               else (withTimeoutOrNull(60.seconds) {offerLock.withLock {onOffer(offer) } } ?: false)
+                if(accepted){
+                    val issued = names.map{n -> UUID.randomUUID().toString().also{tokens[it] = n } }
+                    onLog("Accepted ${names.size} files")
+                    call.respond(BatchOfferResponse(issued))
+                }else{
+                    onLog("Rejected ${names.size} files")
+                    call.respond(HttpStatusCode.Forbidden)
+                }
+            }
 
              post("/pair/start") {
                  val req = call.receive<PairStartRequest>()
@@ -215,7 +278,11 @@ import java.util.concurrent.ConcurrentHashMap
                      call.respond(HttpStatusCode.Unauthorized)
                      return@put
                  }
-                 cancelFlag.set(false)
+                 if (!active.add(safeName)) {
+                     call.respond(HttpStatusCode.Conflict)
+                     return@put
+                 }
+                 val tid: String = token
                  cancelledNames.remove(safeName)
                  val total = call.request.contentLength() ?: -1L
                  val channel = call.receiveChannel()
@@ -224,12 +291,14 @@ import java.util.concurrent.ConcurrentHashMap
                  var lastEmit = 0L
                  var stalledMs = 0
 
+                 fun progress(finished: Boolean = false, failed: Boolean = false, cancelled: Boolean = false)
+                 = TransferProgress(safeName, received, total, finished, failed, cancelled, tid)
                  try {
                      withContext(Dispatchers.IO) {
                          sink.open(safeName).use { out ->
                              val buf = ByteArray(64 * 1024)
                              while (true) {
-                                 if (cancelFlag.get()) throw TransferCancelled()
+                                 if (cancelIds.contains(tid)) throw TransferCancelled()
                                  val n = withTimeoutOrNull(1000.milliseconds){
                                      channel.readAvailable(buf, 0, buf.size)
                                  }
@@ -239,29 +308,27 @@ import java.util.concurrent.ConcurrentHashMap
                                      continue
                                  }
                                  stalledMs = 0
-
                                  if (n < 0) break
                                  out.write(buf, 0, n)
                                  received += n
-
                                  val now = System.nanoTime()
                                  if (now - lastEmit > 100_000_000L) {
                                      lastEmit = now
-                                     onProgress(TransferProgress(safeName, received, total))
+                                     onProgress(progress())
                                  }
                              }
                              if (total >= 0 && received < total) throw IOException("Connection lost")
                          }
                      }
                      sink.commit(safeName)
-                     onProgress(TransferProgress(safeName, received, total, finished = true))
+                     onProgress(progress(finished = true))
                      onLog("Received $safeName ($received bytes)")
                      call.respond(HttpStatusCode.OK)
                  } catch (e: TransferCancelled) {
                      sink.discard(safeName)
                      cancelledNames.add(safeName)
                      senderCancelled.remove(safeName)
-                     onProgress(TransferProgress(safeName, received, total, cancelled = true))
+                     onProgress(progress(cancelled = true))
                      onLog("Cancelled $safeName")
                      call.respond(HttpStatusCode(499,"Cancelled"))
                  } catch (e: Exception) {
@@ -269,13 +336,16 @@ import java.util.concurrent.ConcurrentHashMap
                      val bySender = senderCancelled.remove(safeName)
                      sink.discard(safeName)
                      if(bySender){
-                         onProgress(TransferProgress(safeName, received, total, cancelled = true))
+                         onProgress(progress(cancelled = true))
                          onLog("Cancelled by sender: $safeName")
                      }else{
-                         onProgress(TransferProgress(safeName, received, total, failed = true))
+                         onProgress(progress(failed = true))
                          onLog("Failed $safeName: ${e.message}")
                      }
                      runCatching { call.respond(HttpStatusCode.InternalServerError) }
+                 } finally {
+                     active.remove(safeName)
+                     cancelIds.remove(tid)
                  }
              }
          }
