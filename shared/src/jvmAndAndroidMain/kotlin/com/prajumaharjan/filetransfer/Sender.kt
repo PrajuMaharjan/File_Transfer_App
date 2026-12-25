@@ -92,8 +92,8 @@ class CancelledbyReceiver : Exception("Cancelled by receiver")
 
 private fun receiverCancelled(host: String,port: Int, encodedName: String): Boolean{
     return try{
-        val c = URL("http://$host:$port/cancelled/$encodedName").openConnection() as HttpURLConnection
-        try{
+        val c = URL("http://\$host:\$port/cancelled/\$encodedName").openConnection() as HttpURLConnection
+        try {
             c.connectTimeout = 1000
             c.readTimeout = 1000
             c.responseCode == 200 && c.getInputStream().bufferedReader().readText() == "true"
@@ -118,6 +118,35 @@ private fun notifyCancel(host: String,port: Int, encodedName: String){
         }
     } catch (e: Exception){
     }
+}
+
+// Asks the receiver how many bytes of this file it already holds
+private fun fetchResumeOffset(host: String, port: Int, encodedName: String, token: String, size: Long, sender: String): Long{
+    return try {
+        val c = URL("http://$host:$port/resume/$encodedName?size=$size&sender=$sender").openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 2000
+            c.readTimeout = 2000
+            c.setRequestProperty("X-Token",token)
+            if (c.responseCode == 200) {
+                c.inputStream.bufferedReader().readText().trim().toLongOrNull() ?: 0L
+            } else 0L
+        } finally {
+            c.disconnect()
+        }
+    } catch (e: Exception){
+        0L
+    }
+}
+
+// Reads and discards n bytes.
+private fun skipFully(inp: InputStream, n: Long): Boolean {
+    var left = n
+    while (left > 0) {
+        val s = inp.skip(left)
+        if (s > 0) left -= s else { if (inp.read() < 0) return false; left-- }
+    }
+    return true
 }
 
 fun sendFile(
@@ -159,10 +188,11 @@ fun sendStream(
         }
     }
 
-    var sent = 0L
+    val encoded = URLEncoder.encode(name,"UTF-8").replace("+","%20")
+    val offset = if (size > 0) fetchResumeOffset(host, port, encoded, token, size, profile.id) else 0L
+    var sent = offset
     var lastEmit = 0L
     var lastPoll = System.nanoTime()
-    val encoded = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
     val lastMove= AtomicLong(System.nanoTime())
     val stalled = AtomicBoolean(false)
     val finished = AtomicBoolean(false)
@@ -171,9 +201,11 @@ fun sendStream(
     try {
         conn.requestMethod = "PUT"
         conn.setRequestProperty("X-Token", token)
+        conn.setRequestProperty("X-Offset", offset.toString())
+        conn.setRequestProperty("X-Sender", profile.id)
         conn.doOutput = true
         conn.connectTimeout = 5000
-        if (size >= 0) conn.setFixedLengthStreamingMode(size)
+        if (size >= 0) conn.setFixedLengthStreamingMode(size - offset)
         else conn.setChunkedStreamingMode(64 * 1024)
         conn.readTimeout=30_000
 
@@ -190,6 +222,7 @@ fun sendStream(
 
         val input = open() ?: error("Cannot open file")
         input.use { inp ->
+            if (offset > 0 && !skipFully(inp, offset)) error("The file changed since the last attempt.")
             conn.outputStream.use { out ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
@@ -212,8 +245,11 @@ fun sendStream(
             }
         }
 
+        finished.set(true)
+        conn.readTimeout = 120_000
         val code = conn.responseCode
         if (code == 499) throw CancelledbyReceiver()
+        if (code == 412) error("The partial file on the receiver changed. Send the file again.")
         if (code != 200) error("Server returned $code")
         val done = SendProgress(name, sent, size, finished = true)
         onProgress(done)

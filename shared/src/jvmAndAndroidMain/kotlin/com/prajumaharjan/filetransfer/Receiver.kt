@@ -24,9 +24,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
+import java.io.IOException
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -74,17 +75,52 @@ import java.util.concurrent.ConcurrentHashMap
 
  class TransferCancelled : Exception("Cancelled")
 
+// Where incoming files are written.
  interface FileSink {
-     fun open(name: String): java.io.OutputStream
-     fun commit(name: String) {}
-     fun discard(name: String)
+    // Bytes already held for this key
+    fun partialLength(key: String): Long
+
+    // Opens the partial file
+    fun open(key: String, name: String, append: Boolean): java.io.OutputStream
+
+    // Turns the partial file into the final file
+    fun commit(key: String, name: String)
+
+    // Deletes the partial file
+    fun discard(key: String)
+
+    // Deletes old partial files
+    fun purgeOld(maxAgeMs: Long) {}
  }
 
+
  class DirFileSink(private val dir: File) : FileSink {
-     init { dir.mkdirs() }
-     override fun open(name: String): java.io.OutputStream = FileOutputStream(File(dir,name))
-     override fun discard(name: String) { File(dir,name).delete() }
+     private val parts = File(dir,".partial")
+     init { dir.mkdirs(); parts.mkdirs(); purgeOld(7L * 24 *3600 * 1000) }
+     private fun part(key: String) = File(parts, "$key.part")
+     override fun partialLength(key: String): Long =part(key).let { if(it.exists()) it.length() else 0L}
+     override fun open(key:String,name: String,append: Boolean): java.io.OutputStream =
+         FileOutputStream(part(key),append)
+     override fun commit(key: String, name: String) {
+        val src = part(key)
+        val dst = File(dir,name)
+        if (dst.exists()) dst.delete()
+        if (!src.renameTo(dst)){
+            src.copyTo(dst, overwrite = true)
+            src.delete()
+        }
+     }
+     override fun discard(key: String) { part(key).delete() }
+     override fun purgeOld(maxAgeMs: Long) {
+        val now = System.currentTimeMillis()
+        parts.listFiles()?.filter { now - it.lastModified() > maxAgeMs }?.forEach { it.delete() }
+     }
  }
+
+// Identifies one partial file from the same sender
+private fun partKey(sender: String, name: String, total: Long): String =
+    MessageDigest.getInstance("SHA-256").digest("$sender|$name|$total".toByteArray())
+        .take(8).joinToString("") { "%02x".format(it) }
 
  private class PendingPair(
      val name: String,
@@ -144,6 +180,18 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                  call.respond(HttpStatusCode.OK)
              }
 
+             get("/resume/{name}"){
+                 val n = File(call.parameters["name"] ?: "").name
+                 val token = call.request.headers["X-Token"]
+                 if (token == null || tokens[token] != n){
+                     call.respond(HttpStatusCode.Unauthorized); return@get
+                 }
+                 val size = call.request.queryParameters["size"]?.toLongOrNull() ?: -1L
+                 val sender = call.request.queryParameters["sender"] ?: ""
+                 val have = if(size>0) sink.partialLength(partKey(sender,n,size)) else 0L
+                 call.respondText(if(have in 1 until size) have.toString() else "0")
+             }
+
              post("/offer") {
                  val raw = call.receive<OfferRequest>()
                  val safeName = File(raw.name).name
@@ -191,7 +239,7 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
 
             // One accept decision for all incoming files
             post("/offer/batch"){
-                val raw = call.receive<BatchOfferRequest>();
+                val raw = call.receive<BatchOfferRequest>()
                 if(raw.files.isEmpty() || raw.files.size > 200){
                     call.respond(HttpStatusCode.BadRequest); return@post
                 }
@@ -278,16 +326,24 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                      call.respond(HttpStatusCode.Unauthorized)
                      return@put
                  }
+                 val offset = call.request.headers["X-Offset"]?.toLongOrNull() ?: 0L
+                 val sender = call.request.headers["X-Sender"] ?: ""
+                 val len = call.request.contentLength() ?: -1L
+                 val total = if (len>=0) offset + len else -1L
+                 val key = partKey(sender, safeName, total)
+                 if(offset > 0 && offset != sink.partialLength(key)){
+                     call.respond(HttpStatusCode.PreconditionFailed)
+                     return@put
+                 }
                  if (!active.add(safeName)) {
                      call.respond(HttpStatusCode.Conflict)
                      return@put
                  }
                  val tid: String = token
                  cancelledNames.remove(safeName)
-                 val total = call.request.contentLength() ?: -1L
                  val channel = call.receiveChannel()
 
-                 var received = 0L
+                 var received = offset
                  var lastEmit = 0L
                  var stalledMs = 0
 
@@ -295,14 +351,14 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                  = TransferProgress(safeName, received, total, finished, failed, cancelled, tid)
                  try {
                      withContext(Dispatchers.IO) {
-                         sink.open(safeName).use { out ->
+                         sink.open(key,safeName,offset > 0).use { out ->
                              val buf = ByteArray(64 * 1024)
                              while (true) {
                                  if (cancelIds.contains(tid)) throw TransferCancelled()
                                  val n = withTimeoutOrNull(1000.milliseconds){
                                      channel.readAvailable(buf, 0, buf.size)
                                  }
-                                 if(n==null){
+                                 if(n == null){
                                      stalledMs += 1000
                                      if(stalledMs >= 10_000) throw IOException("Connection stalled")
                                      continue
@@ -320,12 +376,12 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                              if (total >= 0 && received < total) throw IOException("Connection lost")
                          }
                      }
-                     sink.commit(safeName)
+                     sink.commit(key,safeName)
                      onProgress(progress(finished = true))
                      onLog("Received $safeName ($received bytes)")
                      call.respond(HttpStatusCode.OK)
                  } catch (e: TransferCancelled) {
-                     sink.discard(safeName)
+                     sink.discard(key)
                      cancelledNames.add(safeName)
                      senderCancelled.remove(safeName)
                      onProgress(progress(cancelled = true))
@@ -334,13 +390,13 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                  } catch (e: Exception) {
                      delay(500.milliseconds)
                      val bySender = senderCancelled.remove(safeName)
-                     sink.discard(safeName)
+                     if (bySender || total < 0) sink.discard(key)
                      if(bySender){
                          onProgress(progress(cancelled = true))
                          onLog("Cancelled by sender: $safeName")
                      }else{
                          onProgress(progress(failed = true))
-                         onLog("Failed $safeName: ${e.message}")
+                         onLog("Failed $safeName: ${e.message}" + (if (total >= 0) "(send again to resume)" else ""))
                      }
                      runCatching { call.respond(HttpStatusCode.InternalServerError) }
                  } finally {
