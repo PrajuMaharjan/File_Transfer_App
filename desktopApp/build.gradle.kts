@@ -17,6 +17,8 @@ dependencies {
     implementation(libs.compose.uiToolingPreview)
 
     implementation("org.jmdns:jmdns:3.6.4")
+
+    testImplementation(libs.kotlin.testJunit)
 }
 
 compose.desktop {

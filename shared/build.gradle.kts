@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -51,6 +52,9 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlin.test)
         }
+        jvmTest.dependencies {
+            implementation(libs.kotlin.testJunit)
+        }
         jvmMain.dependencies {
             api(libs.ktor.server.core)
             implementation(libs.ktor.server.cio)
@@ -71,4 +75,11 @@ kotlin {
 
 dependencies {
     androidRuntimeClasspath(libs.compose.uiTooling)
+}
+
+tasks.withType<Test>().configureEach {
+    testLogging{
+        events("passed","skipped","failed")
+        exceptionFormat = TestExceptionFormat.FULL
+    }
 }

@@ -1,0 +1,58 @@
+[33mf4f1fc1[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmultiple-file-transfer[m[33m, [m[1;31morigin/multiple-file-transfer[m[33m)[m Complete batch send.
+[33mb8d297e[m Added multi-file send queue on desktop and Android
+[33me0b5862[m Added receiver state per-transfer ,TransferBoard , per-id cancel, one dialog at a time
+[33m5fb400a[m Tested and verified pairing and PIN and auto-accept feature
+[33mef9a789[m[33m ([m[1;31morigin/pairing-and-PIN[m[33m)[m Added paired devices list in each side with Forget and always-accept option
+[33m33eeb99[m Added pairing UI, pair notification and trusted marker
+[33m168932a[m Add pairing handshake (ECDH), signed offers and trusted-sender checks
+[33m11987e3[m Add pairing handshake (ECDH), signed offers and trusted-sender checks
+[33mc2b2dcd[m Add PairCrypto (HMAC, pair code) and desktop/Android pair stores
+[33m21acba5[m Condensed the ReadME further
+[33m0e0da29[m Progress notification confirmed working
+[33m43727eb[m[33m ([m[1;31morigin/progress-notification[m[33m)[m Added progress notifications in the android app during both sending and receiving files.
+[33m98f80bb[m Added progress notification while receiving files
+[33m881b3a4[m Issues 7,10 and 11 fixed : Performance, UI glitch and security
+[33mae55af5[m Tested and verified hotspot mode
+[33mf36086f[m Tested and verified
+[33mf3239b3[m Fix of issue #11 : Android app continuing to advertise after app was closed. Fixed it by adding a listener to the task which stops once it is removed.
+[33m7e0a683[m Fix of issue #10 : Desktop app continues to send file after connection fails. Fixed it by using senderWatchdog which fails observes the file transfer and fails stalled uploads after 15s of inactivity.
+[33mbf1f05a[m Fix of issue#7 : Desktop app freeze while changing profile. Fixed it by running the profile update task on a seperate thread than the mDNS task. Side effect : Profile update takes a second longer to refresh in the mobile app
+[33m99f27aa[m Expanded the hotspot mode by qr code connection
+[33m7c71784[m Add subnet probe fallback for discovery
+[33m9a6e060[m Test peer to peer
+[33m2e02352[m Hotspot fallback added
+[33m655e0d4[m UI layer and repeated logic teansferred to :shared
+[33mee36dc6[m Dead devices are cleaned up properly and discovered devices show up as their profile
+[33m213cb69[m Fixed issue #2,3,4
+[33m9f3ca62[m Changes made to fix issues #2-4 and aded Android receiver; verify devices via /hello, dedupe by id, prune dead entries(Untested)
+[33m61e7ad1[m Add Android receiver: foreground service, Ktor server, NSD advertising, MediaStore saving
+[33m41bfe74[m Added a failure state in the app so that failures due to network issues show the 'Failed' label
+[33m7424880[m Different labels for file transfer cancelled and failure
+[33m5e0f7fa[m Fixed issue#1 Now, the file transfer stops on both sides when it is cancelled midway
+[33m7eb1293[m Shared sender logic in :shared (sendStream); Android and desktop use it
+[33mad63bab[m Moved Receiver to :shared (jvmAndAndroidMain) with Ktor server deps for symmetric roles (desktop sends, Android receives)
+[33m8d2d6f3[m Completed the profile setup on first launch in both apps which is also the name both apps use when discovering each other
+[33ma6e296a[m Added shared Profile model, AvatarColor and ProfileStore interface
+[33m923da7a[m Verified the auto discovery of the PC from the mobile app
+[33madb3716[m Merge remote-tracking branch 'origin/main'
+[33ma9d8b4f[m Working on auto discovery of PC from the mobile app. Not functional yet
+[33m095ad27[m Update README to remove shared code and test sections
+[33m69f527e[m Show waiting-for-approval state on Android sender. Next step: automatic discovery(no more manual ip)
+[33m46ebca1[m Added an Accept and Reject option in the desktopApp which auto rejects after 60 seconds. Also added X button in both apps which stops the transfer,closes the connection and deletes the partial file
+[33m9eda373[m Progress bar error rectified. Added the same type of Progress bar in the android app. Next step : Cancel transfer in both apps and accept/reject a transfer from the desktop app
+[33m1a012ba[m Attempt to add a progress bar in the desktop app resulted in a 'Failed to send' from the android app. Working on fix
+[33m4f703a8[m Defined manual tests
+[33m3152ece[m First MileStone of the cross platform File Transfer App.
+[33m21e3878[m Created desktop file receiver with Ktor server and Compose UI
+[33md830ca6[m Updated application README.md
+[33mf7f6fab[m Updated build and gradle dependencies and plugins
+[33m7435a64[m Android application also initialized
+[33mba9b36f[m Initialized a runnable Kotlin - Gradle desktop application
+[33med48f51[m Printed "Hello World"
+[33m3553cc4[m Cleanup and Initial Commit
+[33m78646da[m Merge remote-tracking branch 'origin/main'
+[33mb105728[m Cleanup and Initial Commit
+[33m7a68e9c[m Revise README to clarify project purpose
+[33me5e09f6[m project initialization
+[33m6297c28[m Update README with project description
+[33m5d8fdc0[m Initial commit

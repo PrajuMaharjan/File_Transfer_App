@@ -9,3 +9,10 @@ plugins {
     alias(libs.plugins.kotlinMultiplatform) apply false
     alias(libs.plugins.kotlinSerialization) apply false
 }
+
+// Run all JVM tests. Fails if any test fails
+tasks.register("testAll"){
+    group = "verification"
+    description = "Runs shared and desktop JVM tests"
+    dependsOn(":shared:jvmTest",":desktopApp:test")
+}
