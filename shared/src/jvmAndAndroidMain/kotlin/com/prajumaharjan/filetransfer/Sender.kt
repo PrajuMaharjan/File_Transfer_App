@@ -92,7 +92,7 @@ class CancelledbyReceiver : Exception("Cancelled by receiver")
 
 private fun receiverCancelled(host: String,port: Int, encodedName: String): Boolean{
     return try{
-        val c = URL("http://\$host:\$port/cancelled/\$encodedName").openConnection() as HttpURLConnection
+        val c = URL("http://$host:\$port/cancelled/\$encodedName").openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 1000
             c.readTimeout = 1000
