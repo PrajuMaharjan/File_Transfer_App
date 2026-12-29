@@ -271,6 +271,6 @@ fun uploadFile(context: Context,
 
     return sendStream(
         name, size, { context.contentResolver.openInputStream(uri) },
-        ip, port, profile, AndroidPairStore(context), token, ctx, onProgress
+        ip, port, profile, AndroidPairStore(context), token, ctx, onProgress = onProgress
     )
 }

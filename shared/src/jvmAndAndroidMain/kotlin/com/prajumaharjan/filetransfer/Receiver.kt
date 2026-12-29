@@ -131,10 +131,10 @@ private fun partKey(sender: String, name: String, total: Long): String =
 // Checks the HMAC signature of an offer from a paired sender.
 // Returns (paired device or null, ok).
 private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
-                         senderId: String, ts: Long, sig: String, payload: String
+                         senderId: String, ts: Long, sig: String, payload: String, now: Long
 ) : Pair<PairedDevice?,Boolean>{
     val paired = pairStore.get(senderId)?.takeIf { sig.isNotBlank() } ?: return null to true
-    val fresh = abs(System.currentTimeMillis() - ts) < 10 * 60 *1000L
+    val fresh = abs(now - ts) < 10 * 60 *1000L
     if(!fresh || !PairCrypto.verify(paired.secret,payload,sig) || !seenSigs.add(sig)) return paired to false
     if(seenSigs.size>1000) seenSigs.clear()
     return paired to true
@@ -150,6 +150,8 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
      cancelIds : MutableSet<String>,
      onProgress : (TransferProgress) -> Unit,
      onOffer : suspend (OfferRequest) -> Boolean,
+     timeouts: Timeouts = Timeouts(),
+     clock: () -> Long = System::currentTimeMillis,
      onLog : (String) -> Unit
  ) : EmbeddedServer<*,*> {
 
@@ -198,7 +200,7 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                  val paired = pairStore.get(raw.senderId)?.takeIf { raw.sig.isNotBlank() }
 
                  if(paired != null){
-                     val fresh = abs(System.currentTimeMillis() - raw.ts) < 10 * 60 *1000L
+                     val fresh = abs(clock() - raw.ts) < 10 * 60 *1000L
                      val valid = raw.sig.isNotBlank() && fresh &&
                              PairCrypto.verify(
                                  paired.secret,
@@ -224,7 +226,7 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
 
                  // Counts as rejected if not accepted within 60 seconds
                  val accepted = if (paired?.alwaysAccept == true) true
-                                else (withTimeoutOrNull(60.seconds) { offerLock.withLock { onOffer(offer) } } ?: false)
+                                else (withTimeoutOrNull(timeouts.offerWaitMs.milliseconds) { offerLock.withLock { onOffer(offer) } } ?: false)
 
                  if (accepted) {
                      val token = UUID.randomUUID().toString()
@@ -245,7 +247,7 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                 }
                 val rawTotal = raw.files.sumOf {it.size}
                 val (paired,ok) = verifySender( pairStore, seenSigs,raw.senderId,raw.ts,raw.sig,
-                    PairCrypto.offerPayload(raw.senderId,raw.files.joinToString ("|") {it.name},rawTotal,raw.ts))
+                    PairCrypto.offerPayload(raw.senderId,raw.files.joinToString ("|") {it.name},rawTotal,raw.ts),clock())
                 if(!ok){
                     onLog("Rejected batch with bad signature from ${paired?.name}")
                     call.respond(HttpStatusCode.Unauthorized); return@post
@@ -260,7 +262,7 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                     trusted = paired != null
                 )
                 val accepted = if (paired?.alwaysAccept == true) true
-                               else (withTimeoutOrNull(60.seconds) {offerLock.withLock {onOffer(offer) } } ?: false)
+                               else (withTimeoutOrNull(timeouts.offerWaitMs.milliseconds) {offerLock.withLock {onOffer(offer) } } ?: false)
                 if(accepted){
                     val issued = names.map{n -> UUID.randomUUID().toString().also{tokens[it] = n } }
                     onLog("Accepted ${names.size} files")
@@ -345,7 +347,7 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
 
                  var received = offset
                  var lastEmit = 0L
-                 var stalledMs = 0
+                 var stalledMs = 0L
 
                  fun progress(finished: Boolean = false, failed: Boolean = false, cancelled: Boolean = false)
                  = TransferProgress(safeName, received, total, finished, failed, cancelled, tid)
@@ -355,12 +357,12 @@ private fun verifySender(pairStore: PairStore, seenSigs: MutableSet<String>,
                              val buf = ByteArray(64 * 1024)
                              while (true) {
                                  if (cancelIds.contains(tid)) throw TransferCancelled()
-                                 val n = withTimeoutOrNull(1000.milliseconds){
+                                 val n = withTimeoutOrNull(timeouts.sliceMs.milliseconds){
                                      channel.readAvailable(buf, 0, buf.size)
                                  }
                                  if(n == null){
-                                     stalledMs += 1000
-                                     if(stalledMs >= 10_000) throw IOException("Connection stalled")
+                                     stalledMs += timeouts.sliceMs
+                                     if(stalledMs >= timeouts.stallMs) throw IOException("Connection stalled")
                                      continue
                                  }
                                  stalledMs = 0

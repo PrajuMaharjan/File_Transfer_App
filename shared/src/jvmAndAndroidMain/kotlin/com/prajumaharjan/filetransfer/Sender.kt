@@ -157,10 +157,11 @@ fun sendFile(
     pairs: PairStore?,
     preToken: String?,
     ctx: CoroutineContext,
+    timeouts: Timeouts = Timeouts(),
     onProgress: (SendProgress) -> Unit
 ): SendProgress = sendStream(
     file.name, file.length(),{ file.inputStream() },
-    host,port,profile,pairs, preToken,ctx,onProgress
+    host,port,profile,pairs, preToken,ctx,timeouts,onProgress
 )
 
 fun sendStream(
@@ -173,6 +174,7 @@ fun sendStream(
     pairs: PairStore?,
     preToken: String?,
     ctx: CoroutineContext,
+    timeouts: Timeouts = Timeouts(),
     onProgress: (SendProgress) -> Unit
 ): SendProgress {
     onProgress(SendProgress(name,0,size, waiting = true))
@@ -211,8 +213,8 @@ fun sendStream(
 
         watchDog = Thread {
             while(!finished.get()) {
-                try { Thread.sleep(1000) } catch (e: InterruptedException) { return@Thread }
-                if(System.nanoTime() - lastMove.get() > 15_000_000_000L) {
+                try { Thread.sleep(timeouts.watchdogMs) } catch (e: InterruptedException) { return@Thread }
+                if(System.nanoTime() - lastMove.get() > timeouts.watchdogMs * 1_000_000L) {
                     stalled.set(true)
                     runCatching { conn.disconnect() }
                     return@Thread
@@ -264,7 +266,7 @@ fun sendStream(
     }
     catch (e: Exception) {
         onProgress(SendProgress(name, sent, size, failed = true))
-        throw if (stalled.get()) IOException("Connection lost (no data moved for 15 s)") else e
+        throw if (stalled.get()) IOException("Connection lost (no data moved for ${timeouts.watchdogMs / 1000} s)") else e
     } finally {
         finished.set(true)
         watchDog?.interrupt()

@@ -10,10 +10,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-class DeviceList(private val scope: CoroutineScope) {
+class DeviceList(
+    private val scope: CoroutineScope,
+    private val timeouts: Timeouts = Timeouts(),
+    private val clock: () -> Long = System::currentTimeMillis
+) {
     val devices = mutableStateListOf<Device>()
     var stuck by mutableStateOf(false)
-    private var emptySince = System.currentTimeMillis()
+    private var emptySince = clock()
     private val misses = mutableMapOf<String, Int>()
 
     fun onFound(d: Device, selfId: String) {
@@ -45,7 +49,7 @@ class DeviceList(private val scope: CoroutineScope) {
     // call from LaunchedEffect(Unit)
     suspend fun runPruner() {
         while (true) {
-            delay(5000)
+            delay(timeouts.pruneMs)
             for (d in devices.toList()) {
                 val ok = withContext(Dispatchers.IO) { fetchHello(d.host, d.port) } != null
                 val key = d.host + ":" + d.port
@@ -59,16 +63,16 @@ class DeviceList(private val scope: CoroutineScope) {
         }
     }
 
-    suspend fun runStuckWatcher(selfId: String, afterMs:Long=15_000) {
+    suspend fun runStuckWatcher(selfId: String, afterMs: Long = timeouts.stuckMs) {
         while (true) {
-            delay(1000)
-            val now=System.currentTimeMillis()
+            delay(timeouts.stuckTickMs)
+            val now=clock()
             if (devices.isNotEmpty()) {
                 emptySince=now
                 stuck=false
             } else {
                 val empty = now - emptySince
-                if(empty>5_000) scanNow(selfId)
+                if(empty>timeouts.scanAfterMs) scanNow(selfId)
                 stuck = empty>afterMs
             }
         }
